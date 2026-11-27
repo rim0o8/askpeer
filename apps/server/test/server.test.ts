@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -530,6 +531,249 @@ describe("portable Hono server (@askpeer/server)", () => {
     expect(llmsTxt).toContain("curl -fsSL https://askpeer.dev/install.sh | sh");
     const lpHtml = await (await app.request("https://askpeer.dev/")).text();
     expect(lpHtml).toContain("/install.sh | sh");
+  });
+
+  it("ensures /install.sh has zero dash-prefixed printf formats, quiet npm precheck, silent no-dts tsup build, and executes every code path cleanly under /bin/sh", async () => {
+    const app = createAskpeerApp({
+      envOverrides: {
+        ASKPEER_BASE_URL: "https://askpeer.dev",
+        GITHUB_REPO_URL: "https://github.com/rim0o8/askpeer",
+      },
+    });
+    const script = await (await app.request("https://askpeer.dev/install.sh")).text();
+
+    // 1. Audit every `printf` call: NO format string may start with `-` or interpolate variables
+    expect(script).not.toMatch(/\bprintf\s+["']?-/);
+    const printfLines = script
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^printf\b/.test(l));
+    expect(printfLines.length).toBeGreaterThanOrEqual(9);
+    for (const line of printfLines) {
+      expect(
+        line,
+        `printf must use a single-quoted constant format string not starting with '-': ${line}`,
+      ).toMatch(/^printf\s+'(?![-])[^'$]*'\s+/);
+    }
+
+    // Verify quiet npm registry precheck and --no-dts silent tsup build
+    expect(script).toContain("npm view askpeer version");
+    expect(script).toContain(
+      "./node_modules/.bin/tsup src/index.ts src/cli.ts --format esm --clean --target node22 --silent",
+    );
+    expect(script).not.toContain("--dts");
+    expect(script).not.toContain("npm run build");
+
+    // Ensure no bashisms sneak into POSIX /bin/sh script
+    expect(script).not.toMatch(/^\s*(?:local|source|function)\s|\[\[|\becho\s+-e\b/m);
+
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "askpeer-install-sh-"));
+    try {
+      const fakeHome = path.join(tempRoot, "home");
+      const fakeConfigDir = path.join(tempRoot, "config");
+      const mockBin = path.join(tempRoot, "mock-bin");
+      fs.mkdirSync(fakeHome, { recursive: true });
+      fs.mkdirSync(fakeConfigDir, { recursive: true });
+      fs.mkdirSync(mockBin, { recursive: true });
+
+      const baseEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: fakeHome,
+        ASKPEER_HOME_DIR: fakeHome,
+        ASKPEER_CONFIG_DIR: fakeConfigDir,
+        PATH: `${mockBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+      };
+      delete baseEnv.ASKPEER_BASE_URL;
+      delete baseEnv.ASKPEER_TARBALL_URL;
+      delete baseEnv.ASKPEER_SKIP_NPX;
+      delete baseEnv.ASKPEER_FORCE_NPX;
+
+      // 2. Execute `/bin/sh` on `npx` happy path when `npm view askpeer version` succeeds
+      const npxLogPath = path.join(tempRoot, "npx-invocations.log");
+      fs.writeFileSync(
+        path.join(mockBin, "npm"),
+        `#!/bin/sh\nif [ "\${1:-}" = "view" ]; then printf '%s\\n' "0.1.0"; exit 0; fi\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      fs.writeFileSync(
+        path.join(mockBin, "npx"),
+        `#!/bin/sh\nset -eu\nprintf '%s\\n' "BASE=$ASKPEER_BASE_URL ARGS=$*" >> "${npxLogPath}"\nexit 0\n`,
+        { mode: 0o755 },
+      );
+
+      const npxRun = spawnSync("/bin/sh", [], {
+        input: script,
+        encoding: "utf8",
+        env: baseEnv,
+      });
+      expect(npxRun.stderr).not.toContain("invalid option");
+      expect(npxRun.stderr).toBe("");
+      expect(npxRun.status).toBe(0);
+      expect(npxRun.stdout).toContain("-> Running npx -y askpeer@latest init...");
+      expect(fs.readFileSync(npxLogPath, "utf8").trim()).toBe(
+        "BASE=https://askpeer.dev ARGS=-y askpeer@latest init",
+      );
+
+      // 3. Execute `/bin/sh -s -- --dry-run --no-hooks` against custom origin (verifies --base-url forwarding)
+      const localApp = createAskpeerApp({
+        envOverrides: {
+          ASKPEER_BASE_URL: "http://127.0.0.1:8787",
+        },
+      });
+      const localScript = await (
+        await localApp.request("http://127.0.0.1:8787/install.sh")
+      ).text();
+      const customRun = spawnSync("/bin/sh", ["-s", "--", "--dry-run", "--no-hooks"], {
+        input: localScript,
+        encoding: "utf8",
+        env: baseEnv,
+      });
+      expect(customRun.stderr).toBe("");
+      expect(customRun.status).toBe(0);
+      expect(fs.readFileSync(npxLogPath, "utf8")).toContain(
+        "BASE=http://127.0.0.1:8787 ARGS=-y askpeer@latest init --base-url http://127.0.0.1:8787 --dry-run --no-hooks",
+      );
+
+      // 4. Execute `/bin/sh` when `askpeer` is NOT published on npm (`npm view` emits 404 & exits 1):
+      //    - MUST NOT invoke `npx` at all (zero 404 stderr spam!)
+      //    - MUST build real `packages/cli` via `./node_modules/.bin/tsup` WITHOUT `../../tsconfig.base.json` and emit ZERO `TS5083` errors!
+      fs.writeFileSync(
+        path.join(mockBin, "npx"),
+        `#!/bin/sh\nprintf '%s\\n' "NPX_SHOULD_NOT_BE_CALLED_ON_404" >&2\nexit 99\n`,
+        { mode: 0o755 },
+      );
+
+      const realCliDir = path.resolve(__dirname, "../../../packages/cli");
+      const realCliNodeModules = path.join(realCliDir, "node_modules");
+      fs.writeFileSync(
+        path.join(mockBin, "npm"),
+        [
+          "#!/bin/sh",
+          "set -eu",
+          'if [ "${1:-}" = "view" ]; then',
+          "  printf '%s\\n' 'npm error code E404' >&2",
+          "  printf '%s\\n' 'npm error 404 Not Found - GET https://registry.npmjs.org/askpeer' >&2",
+          "  exit 1",
+          "fi",
+          'if [ "${1:-}" = "install" ]; then',
+          `  ln -s "${realCliNodeModules}" node_modules`,
+          "  exit 0",
+          "fi",
+          "exit 1",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      // Stage real packages/cli WITHOUT ../../tsconfig.base.json and WITHOUT dist/ so real tsup runs
+      const archiveStage = path.join(tempRoot, "stage");
+      const stageCliDir = path.join(archiveStage, "askpeer-main", "packages", "cli");
+      fs.mkdirSync(stageCliDir, { recursive: true });
+      for (const entry of ["package.json", "tsconfig.json", "bin", "src"]) {
+        fs.cpSync(path.join(realCliDir, entry), path.join(stageCliDir, entry), {
+          recursive: true,
+        });
+      }
+
+      const fakeGithubRepoDir = path.join(tempRoot, "github", "askpeer");
+      const tarballDir = path.join(fakeGithubRepoDir, "archive", "refs", "heads");
+      fs.mkdirSync(tarballDir, { recursive: true });
+      const tarballPath = path.join(tarballDir, "main.tar.gz");
+      execFileSync("tar", ["-czf", tarballPath, "-C", archiveStage, "askpeer-main"]);
+
+      // Seed existing config in isolated ASKPEER_CONFIG_DIR so `askpeer init --dry-run` runs 100% offline
+      fs.writeFileSync(
+        path.join(fakeConfigDir, "config.json"),
+        JSON.stringify(
+          {
+            token: "ap_isolated_test_token_1234567890",
+            baseUrl: "https://askpeer.dev",
+            githubLogin: "maya",
+            githubId: 2,
+          },
+          null,
+          2,
+        ),
+        { mode: 0o600 },
+      );
+
+      const unpublishedRun = spawnSync("/bin/sh", ["-s", "--", "--dry-run"], {
+        input: script,
+        encoding: "utf8",
+        env: {
+          ...baseEnv,
+          ASKPEER_TARBALL_URL: `file://${tarballPath}`,
+        },
+      });
+      expect(unpublishedRun.stderr).not.toContain("invalid option");
+      expect(unpublishedRun.stderr).not.toContain("E404");
+      expect(unpublishedRun.stderr).not.toContain("TS5083");
+      expect(unpublishedRun.stderr).not.toContain("NPX_SHOULD_NOT_BE_CALLED_ON_404");
+      expect(unpublishedRun.stderr).toBe("");
+      expect(unpublishedRun.stdout).not.toContain("TS5083");
+      expect(unpublishedRun.status).toBe(0);
+      expect(unpublishedRun.stdout).toContain(
+        "-> Installing askpeer CLI from GitHub (rim0o8/askpeer)...",
+      );
+      expect(unpublishedRun.stdout).toContain("-> Downloading askpeer CLI from file://");
+      expect(unpublishedRun.stdout).toContain("-> Building askpeer CLI in ");
+      expect(unpublishedRun.stdout).toContain(
+        "[dry-run] Authenticated as @maya (https://askpeer.dev)",
+      );
+
+      const installedCliRoot = path.join(fakeHome, ".askpeer", "cli");
+      expect(fs.existsSync(path.join(installedCliRoot, "dist", "cli.js"))).toBe(true);
+      expect(fs.existsSync(path.join(installedCliRoot, "node_modules"))).toBe(false);
+      expect(
+        fs.lstatSync(path.join(fakeHome, ".local", "bin", "askpeer")).isSymbolicLink(),
+      ).toBe(true);
+
+      // 5. Also verify when `npm view` succeeds (or ASKPEER_FORCE_NPX=1) and `npx` fails unexpectedly, it prints fallback Note and installs cleanly
+      fs.writeFileSync(
+        path.join(mockBin, "npx"),
+        `#!/bin/sh\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const forceNpxFallbackRun = spawnSync("/bin/sh", ["-s", "--", "--dry-run"], {
+        input: script,
+        encoding: "utf8",
+        env: {
+          ...baseEnv,
+          ASKPEER_FORCE_NPX: "1",
+          ASKPEER_TARBALL_URL: `file://${tarballPath}`,
+        },
+      });
+      expect(forceNpxFallbackRun.status).toBe(0);
+      expect(forceNpxFallbackRun.stdout).toContain("-> Running npx -y askpeer@latest init...");
+      expect(forceNpxFallbackRun.stderr).toContain(
+        "Note: npx askpeer@latest did not complete; falling back to GitHub source archive",
+      );
+      expect(forceNpxFallbackRun.stderr).not.toContain("TS5083");
+
+      // 6. Execute `/bin/sh` against Node < 18 version guard
+      const oldNodeBin = path.join(tempRoot, "old-node-bin");
+      fs.mkdirSync(oldNodeBin, { recursive: true });
+      fs.writeFileSync(
+        path.join(oldNodeBin, "node"),
+        `#!/bin/sh\nif [ "\${1:-}" = "-v" ]; then printf '%s\\n' "v16.20.2"; else printf '%s\\n' "16"; fi\n`,
+        { mode: 0o755 },
+      );
+      const oldNodeRun = spawnSync("/bin/sh", [], {
+        input: script,
+        encoding: "utf8",
+        env: {
+          ...baseEnv,
+          PATH: `${oldNodeBin}:/usr/bin:/bin`,
+        },
+      });
+      expect(oldNodeRun.status).toBe(1);
+      expect(oldNodeRun.stderr).not.toContain("invalid option");
+      expect(oldNodeRun.stderr).toContain(
+        "Error: Node.js >= 18 is required (detected Node v16.20.2)",
+      );
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it("caches GitHub repo collaborator checks in Cloudflare KV (gh_access:<userId>:<repo>, expirationTtl: 300) and executes db/schema.sql on SQLite/D1", async () => {

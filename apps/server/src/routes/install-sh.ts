@@ -1,94 +1,140 @@
 import { DEFAULT_CANONICAL_BASE_URL } from "../lib/github.js";
 
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 export function renderInstallSh(
   baseUrl: string,
   githubRepoUrl = "https://github.com/rim0o8/askpeer",
 ): string {
-  const cleanGithub = githubRepoUrl.replace(/\.git$/i, "").replace(/\/+$/, "");
+  const cleanBaseUrl = baseUrl
+    .trim()
+    .replace(/[\r\n]+/g, "")
+    .replace(/\/+$/, "");
+  const cleanGithub = githubRepoUrl
+    .trim()
+    .replace(/[\r\n]+/g, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
   const tarballUrl = `${cleanGithub}/archive/refs/heads/main.tar.gz`;
+  const repoSlugMatch = cleanGithub.match(/github\.com\/([^/]+\/[^/]+)$/i);
+  const repoLabel = repoSlugMatch?.[1] || cleanGithub;
 
   return `#!/bin/sh
-# askpeer installer — ${baseUrl}/install.sh
-# Usage: curl -fsSL ${baseUrl}/install.sh | sh
+# askpeer installer — ${cleanBaseUrl}/install.sh
+# Usage: curl -fsSL ${cleanBaseUrl}/install.sh | sh
 set -eu
 
-DEFAULT_BASE_URL="${baseUrl}"
-BASE_URL="\${ASKPEER_BASE_URL:-\$DEFAULT_BASE_URL}"
-TARBALL_URL="${tarballUrl}"
-
-printf "\\033[1;32maskpeer\\033[0m — Ask your teammate's coding agent, without interrupting them.\\n"
-
-if ! command -v node >/dev/null 2>&1; then
-  printf "Error: Node.js (>= 18) is required to run askpeer. Install Node.js from https://nodejs.org and retry.\\n" >&2
-  exit 1
-fi
-
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-if [ "\$NODE_MAJOR" -lt 18 ]; then
-  printf "Error: Node.js >= 18 is required (detected Node %s). Please upgrade Node.js and retry.\\n" "\$(node -v)" >&2
-  exit 1
-fi
-
-BASE_ARGS=""
-if [ "\$BASE_URL" != "${DEFAULT_CANONICAL_BASE_URL}" ]; then
-  BASE_ARGS="--base-url \$BASE_URL"
-fi
-
-if command -v npx >/dev/null 2>&1; then
-  printf "-> Running npx -y askpeer@latest init...\\n"
-  # shellcheck disable=SC2086
-  if ASKPEER_BASE_URL="\$BASE_URL" npx -y askpeer@latest init \$BASE_ARGS "\$@"; then
-    exit 0
-  fi
-  printf "Note: npx askpeer@latest did not complete; falling back to GitHub source archive (%s)...\\n" "\$TARBALL_URL" >&2
-fi
-
-if ! command -v curl >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
-  printf "Error: curl and tar are required for GitHub archive fallback.\\n" >&2
-  exit 1
-fi
-
-INSTALL_ROOT="\${HOME}/.askpeer/cli"
-TMP_DIR="\$(mktemp -d)"
+TMP_DIR=""
 cleanup() {
-  rm -rf "\$TMP_DIR"
-}
-trap cleanup EXIT INT TERM
-
-printf "-> Downloading askpeer CLI from %s...\\n" "\$TARBALL_URL"
-curl -fsSL "\$TARBALL_URL" -o "\$TMP_DIR/askpeer.tar.gz"
-tar -xzf "\$TMP_DIR/askpeer.tar.gz" -C "\$TMP_DIR"
-
-EXTRACTED_CLI=""
-for dir in "\$TMP_DIR"/*/packages/cli; do
-  if [ -d "\$dir" ]; then
-    EXTRACTED_CLI="\$dir"
-    break
+  if [ -n "\$TMP_DIR" ] && [ -d "\$TMP_DIR" ]; then
+    rm -rf "\$TMP_DIR"
   fi
-done
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-if [ -z "\$EXTRACTED_CLI" ]; then
-  printf "Error: Could not locate packages/cli in downloaded archive.\\n" >&2
-  exit 1
-fi
+main() {
+  DEFAULT_BASE_URL=${shellSingleQuote(cleanBaseUrl)}
+  CANONICAL_BASE_URL=${shellSingleQuote(DEFAULT_CANONICAL_BASE_URL)}
+  DEFAULT_TARBALL_URL=${shellSingleQuote(tarballUrl)}
+  DEFAULT_REPO_LABEL=${shellSingleQuote(repoLabel)}
+  BASE_URL="\${ASKPEER_BASE_URL:-\$DEFAULT_BASE_URL}"
+  TARBALL_URL="\${ASKPEER_TARBALL_URL:-\$DEFAULT_TARBALL_URL}"
 
-mkdir -p "\$(dirname "\$INSTALL_ROOT")"
-rm -rf "\$INSTALL_ROOT"
-cp -R "\$EXTRACTED_CLI" "\$INSTALL_ROOT"
+  printf '\\033[1;32maskpeer\\033[0m — %s\\n' "Ask your teammate's coding agent, without interrupting them."
 
-if [ ! -f "\$INSTALL_ROOT/dist/cli.js" ]; then
-  printf "-> Building askpeer CLI in %s...\\n" "\$INSTALL_ROOT"
-  (cd "\$INSTALL_ROOT" && npm install --no-audit --no-fund && npm run build)
-fi
+  if ! command -v node >/dev/null 2>&1; then
+    printf '%s\\n' "Error: Node.js (>= 18) is required to run askpeer. Install Node.js from https://nodejs.org and retry." >&2
+    exit 1
+  fi
 
-chmod +x "\$INSTALL_ROOT/bin/askpeer.js"
+  NODE_MAJOR="\$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  case "\$NODE_MAJOR" in
+    ''|*[!0-9]*) NODE_MAJOR=0 ;;
+  esac
+  if [ "\$NODE_MAJOR" -lt 18 ]; then
+    NODE_VER="\$(node -v 2>/dev/null || echo unknown)"
+    printf '%s\\n' "Error: Node.js >= 18 is required (detected Node \$NODE_VER). Please upgrade Node.js and retry." >&2
+    exit 1
+  fi
 
-mkdir -p "\${HOME}/.local/bin" 2>/dev/null || true
-if [ -d "\${HOME}/.local/bin" ]; then
-  ln -sf "\$INSTALL_ROOT/bin/askpeer.js" "\${HOME}/.local/bin/askpeer" 2>/dev/null || true
-fi
+  if [ "\$BASE_URL" != "\$CANONICAL_BASE_URL" ]; then
+    set -- --base-url "\$BASE_URL" \${1+"\$@"}
+  fi
 
-# shellcheck disable=SC2086
-exec env ASKPEER_BASE_URL="\$BASE_URL" node "\$INSTALL_ROOT/bin/askpeer.js" init \$BASE_ARGS "\$@"
+  CAN_USE_NPX=0
+  if [ "\${ASKPEER_SKIP_NPX:-0}" != "1" ] && command -v npx >/dev/null 2>&1; then
+    if [ "\${ASKPEER_FORCE_NPX:-0}" = "1" ]; then
+      CAN_USE_NPX=1
+    elif command -v npm >/dev/null 2>&1 && npm view askpeer version </dev/null >/dev/null 2>&1; then
+      CAN_USE_NPX=1
+    fi
+  fi
+
+  if [ "\$CAN_USE_NPX" = "1" ]; then
+    printf '%s\\n' "-> Running npx -y askpeer@latest init..."
+    if ASKPEER_BASE_URL="\$BASE_URL" npx -y askpeer@latest init \${1+"\$@"}; then
+      exit 0
+    fi
+    printf '%s\\n' "Note: npx askpeer@latest did not complete; falling back to GitHub source archive (\$TARBALL_URL)..." >&2
+  else
+    printf '%s\\n' "-> Installing askpeer CLI from GitHub (\$DEFAULT_REPO_LABEL)..."
+  fi
+
+  if ! command -v curl >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
+    printf '%s\\n' "Error: curl and tar are required for GitHub archive fallback." >&2
+    exit 1
+  fi
+
+  USER_HOME="\${ASKPEER_HOME_DIR:-\${HOME:-\$(pwd)}}"
+  INSTALL_ROOT="\${ASKPEER_INSTALL_DIR:-\${USER_HOME}/.askpeer/cli}"
+  BIN_DIR="\${ASKPEER_BIN_DIR:-\${USER_HOME}/.local/bin}"
+  TMP_DIR="\$(mktemp -d 2>/dev/null || mktemp -d -t askpeer)"
+
+  printf '%s\\n' "-> Downloading askpeer CLI from \$TARBALL_URL..."
+  curl -fsSL "\$TARBALL_URL" -o "\$TMP_DIR/askpeer.tar.gz"
+  tar -xzf "\$TMP_DIR/askpeer.tar.gz" -C "\$TMP_DIR"
+
+  EXTRACTED_CLI=""
+  for dir in "\$TMP_DIR"/*/packages/cli; do
+    if [ -d "\$dir" ]; then
+      EXTRACTED_CLI="\$dir"
+      break
+    fi
+  done
+
+  if [ -z "\$EXTRACTED_CLI" ]; then
+    printf '%s\\n' "Error: Could not locate packages/cli in downloaded archive." >&2
+    exit 1
+  fi
+
+  if [ ! -f "\$EXTRACTED_CLI/dist/cli.js" ]; then
+    if ! command -v npm >/dev/null 2>&1; then
+      printf '%s\\n' "Error: npm is required to build askpeer CLI from source archive." >&2
+      exit 1
+    fi
+    printf '%s\\n' "-> Building askpeer CLI in \$INSTALL_ROOT..."
+    (cd "\$EXTRACTED_CLI" && npm install --include=dev --no-audit --no-fund --silent </dev/null && ./node_modules/.bin/tsup src/index.ts src/cli.ts --format esm --clean --target node22 --silent </dev/null)
+    rm -rf "\$EXTRACTED_CLI/node_modules"
+  fi
+
+  mkdir -p "\$(dirname "\$INSTALL_ROOT")"
+  rm -rf "\$INSTALL_ROOT"
+  cp -R "\$EXTRACTED_CLI" "\$INSTALL_ROOT"
+
+  chmod +x "\$INSTALL_ROOT/bin/askpeer.js"
+
+  mkdir -p "\$BIN_DIR" 2>/dev/null || true
+  if [ -d "\$BIN_DIR" ]; then
+    ln -sf "\$INSTALL_ROOT/bin/askpeer.js" "\$BIN_DIR/askpeer" 2>/dev/null || true
+  fi
+
+  ASKPEER_BASE_URL="\$BASE_URL" node "\$INSTALL_ROOT/bin/askpeer.js" init \${1+"\$@"}
+}
+
+main \${1+"\$@"}
 `;
 }
