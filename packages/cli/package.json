@@ -1,0 +1,46 @@
+{
+  "name": "askpeer",
+  "version": "0.1.0",
+  "description": "Ask your teammate's coding agent, without interrupting them.",
+  "license": "MIT",
+  "homepage": "https://askpeer.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rim0o8/askpeer.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "bin": {
+    "askpeer": "bin/askpeer.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts src/cli.ts --format esm --dts --clean --target node22",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsup": "^9.0.0",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
+  }
+}

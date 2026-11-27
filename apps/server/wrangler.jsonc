@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "askpeer",
+  "main": "src/worker.ts",
+  "compatibility_date": "2025-11-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "askpeer-db",
+      "database_id": "575dbd41-a2b0-4013-85c2-e9bb3e64ab48"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      "id": "fb23b7c695ce46f3a4a9f0fc02d707e6"
+    }
+  ],
+  "vars": {
+    "ASKPEER_BASE_URL": "https://askpeer.dev",
+    "GITHUB_REPO_URL": "https://github.com/rim0o8/askpeer",
+    "ASKPEER_GEMINI_MODEL": "gemini-3.8-flash"
+  }
+}

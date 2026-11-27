@@ -1,0 +1,22 @@
+{
+  "name": "askpeer-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ask your teammate's coding agent, without interrupting them.",
+  "license": "MIT",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "pnpm --filter askpeer build && pnpm --filter @askpeer/server build",
+    "test": "pnpm --filter askpeer test && pnpm --filter @askpeer/server test",
+    "typecheck": "pnpm --filter askpeer typecheck && pnpm --filter @askpeer/server typecheck",
+    "dev": "pnpm --filter @askpeer/server dev"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
+  }
+}
