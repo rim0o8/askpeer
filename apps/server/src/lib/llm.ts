@@ -20,20 +20,33 @@ export interface AskTwinInput {
   repo: string;
   snapshot: PeerSnapshotRecord;
   memories: DecisionMemoryRecord[];
+  openQuestions?: string[];
+}
+
+export interface AskMultiTwinInput {
+  question: string;
+  scopeLabel: string;
+  peers: Array<{
+    snapshot: PeerSnapshotRecord;
+    memories: DecisionMemoryRecord[];
+    openQuestions?: string[];
+  }>;
 }
 
 export interface LlmProvider {
   answerAsPeerTwin(input: AskTwinInput): Promise<TwinModelOutput>;
+  answerAcrossPeerTwins?(input: AskMultiTwinInput): Promise<TwinModelOutput>;
 }
 
 export function buildGroundingContext(
   snapshot: PeerSnapshotRecord,
   memories: DecisionMemoryRecord[],
+  openQuestions?: string[],
 ): string {
   const sections: string[] = [];
 
   sections.push(
-    `Repository: ${snapshot.repo}\nTeammate: @${snapshot.githubLogin}\nCurrent Branch: ${snapshot.branch}\nSnapshot Updated At: ${snapshot.updatedAt}\nLatest Session Title: ${snapshot.latestTitle}`,
+    `Scope: ${snapshot.repo}\nTeammate: @${snapshot.githubLogin}\nCurrent Branch: ${snapshot.branch}\nSnapshot Updated At: ${snapshot.updatedAt}\nLatest Session Title: ${snapshot.latestTitle}`,
   );
 
   if (snapshot.touchedFiles.length > 0) {
@@ -58,21 +71,27 @@ export function buildGroundingContext(
         memories
           .map(
             (m, idx) =>
-              `  [Decision Memory #${idx + 1} | timestamp=${m.createdAt} | branch=${snapshot.branch}]\n  Q: ${m.question}\n  A: ${m.answer}`,
+              `  [Decision Memory #${idx + 1} | author=@${m.handle || snapshot.githubLogin} | timestamp=${m.createdAt} | branch=${snapshot.branch}]\n  Q: ${m.question}\n  A: ${m.answer}`,
           )
           .join("\n\n"),
     );
   }
 
+  if (openQuestions && openQuestions.length > 0) {
+    sections.push(
+      `Explicitly Open / Undecided Questions (NOT yet decided unless answered in Decision Memories above):\n- ${openQuestions.join("\n- ")}`,
+    );
+  }
+
   if (snapshot.sessions.length > 0) {
     sections.push(
-      `Synced Coding Agent Sessions:\n` +
+      `Shared Checkpoints & Synced Coding Agent Sessions:\n` +
         snapshot.sessions
           .map((s, idx) => {
             const parts = [
               `  [Session #${idx + 1} | harness=${s.harness} | timestamp=${s.timestamp} | branch=${s.branch || snapshot.branch}]`,
               `  Title: ${s.title}`,
-              `  Active Goal: ${s.activeGoal}`,
+              `  Active Goal / Summary: ${s.activeGoal}`,
             ];
             if (s.touchedFiles.length > 0) {
               parts.push(`  Touched Files: ${s.touchedFiles.join(", ")}`);
@@ -127,17 +146,10 @@ export class GeminiFlashFetchProvider implements LlmProvider {
       : defaultSafeFetch;
   }
 
-  async answerAsPeerTwin(input: AskTwinInput): Promise<TwinModelOutput> {
-    const context = buildGroundingContext(input.snapshot, input.memories);
-    const systemText = `You are @${input.snapshot.githubLogin}'s coding agent twin for the GitHub repository "${input.repo}".
-Answer a teammate's question in 1-3 concise paragraphs based STRICTLY AND ONLY on @${input.snapshot.githubLogin}'s synced coding sessions, git state (branch, touched files, commits), and recorded human decision memories provided below.
-
-STRICT GROUNDING RULES:
-1. NEVER invent, guess, or extrapolate plans, timelines, pricing, or architectural choices not explicitly supported by the provided context.
-2. Check "Recorded Human Decision Memories" first — if @${input.snapshot.githubLogin} already answered a matching or related question there, set needs_human=false and answer directly citing that decision memory's timestamp and branch.
-3. Whenever synced sessions, touched files, commits, or decision memories answer the question, set needs_human=false and include at least one citation with branch and session_timestamp.
-4. If the question asks about something genuinely NOT present in synced sessions, git state, or decision memories (e.g. an unmade product/human decision), set needs_human=true.`;
-
+  private async invokeGemini(
+    systemText: string,
+    userText: string,
+  ): Promise<TwinModelOutput> {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(this.model)}:generateContent`;
     const doFetch = this.fetchFn;
 
@@ -154,11 +166,7 @@ STRICT GROUNDING RULES:
         contents: [
           {
             role: "user",
-            parts: [
-              {
-                text: `GROUNDING CONTEXT FOR @${input.snapshot.githubLogin} ON ${input.repo}:\n\n${context}\n\n===\nTEAMMATE QUESTION:\n${input.question}`,
-              },
-            ],
+            parts: [{ text: userText }],
           },
         ],
         generationConfig: {
@@ -201,8 +209,64 @@ STRICT GROUNDING RULES:
       }>;
     };
     const rawJson = payload.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-    const parsed = TwinResponseSchema.parse(JSON.parse(rawJson));
+    return TwinResponseSchema.parse(JSON.parse(rawJson));
+  }
+
+  async answerAsPeerTwin(input: AskTwinInput): Promise<TwinModelOutput> {
+    const context = buildGroundingContext(
+      input.snapshot,
+      input.memories,
+      input.openQuestions,
+    );
+    const systemText = `You are @${input.snapshot.githubLogin}'s coding agent twin for "${input.repo}".
+Answer a teammate's question in 1-3 concise paragraphs based STRICTLY AND ONLY on @${input.snapshot.githubLogin}'s shared checkpoints, synced coding sessions, git state (branch, touched files, commits), and recorded human decision memories provided below.
+
+STRICT GROUNDING RULES:
+1. NEVER invent, guess, or extrapolate plans, timelines, pricing, or architectural choices not explicitly supported by the provided context.
+2. Check "Recorded Human Decision Memories" first — if @${input.snapshot.githubLogin} already answered a matching or related question there, set needs_human=false and answer directly citing that decision memory's timestamp and branch.
+3. Whenever shared checkpoints, synced sessions, touched files, commits, or decision memories answer the question, set needs_human=false and include at least one citation with branch, session_timestamp, and detail mentioning @${input.snapshot.githubLogin}.
+4. If the question asks about something genuinely NOT present in shared checkpoints, synced sessions, git state, or decision memories (or listed as an unresolved open question without a Decision Memory answer), set needs_human=true.`;
+
+    const userText = `GROUNDING CONTEXT FOR @${input.snapshot.githubLogin} ON ${input.repo}:\n\n${context}\n\n===\nTEAMMATE QUESTION:\n${input.question}`;
+    const parsed = await this.invokeGemini(systemText, userText);
     return ensureCitationsWhenGrounded(parsed, input);
+  }
+
+  async answerAcrossPeerTwins(
+    input: AskMultiTwinInput,
+  ): Promise<TwinModelOutput> {
+    const combined = input.peers
+      .map(
+        (p) =>
+          `=== PEER @${p.snapshot.githubLogin} ===\n${buildGroundingContext(
+            p.snapshot,
+            p.memories,
+            p.openQuestions,
+          )}`,
+      )
+      .join("\n\n====================\n\n");
+
+    const handles = input.peers.map((p) => `@${p.snapshot.githubLogin}`).join(", ");
+    const systemText = `You are the multi-peer coding agent coordinator for "${input.scopeLabel}" covering peers: ${handles}.
+Answer the teammate's question in 1-3 concise paragraphs based STRICTLY AND ONLY on the shared checkpoints, synced coding sessions, git state, and recorded human decision memories of those peers.
+
+STRICT GROUNDING RULES:
+1. NEVER invent, guess, or extrapolate anything not explicitly present in the provided peer contexts.
+2. Attribute every statement and every citation's "detail" field to the specific peer @handle (e.g. "@alice: Checkpoint #1 ...").
+3. If one or more peers' contexts or Decision Memories answer the question, set needs_human=false and include citations for each contributing @handle.
+4. If NO peer's context covers the question, set needs_human=true.`;
+
+    const userText = `MULTI-PEER GROUNDING CONTEXT FOR ${input.scopeLabel}:\n\n${combined}\n\n===\nTEAMMATE QUESTION:\n${input.question}`;
+    const parsed = await this.invokeGemini(systemText, userText);
+    if (!parsed.needs_human && parsed.citations.length === 0 && input.peers[0]) {
+      return ensureCitationsWhenGrounded(parsed, {
+        question: input.question,
+        repo: input.scopeLabel,
+        snapshot: input.peers[0].snapshot,
+        memories: input.peers[0].memories,
+      });
+    }
+    return parsed;
   }
 }
 
@@ -244,7 +308,7 @@ function tokenizeKeywords(text: string): string[] {
 
 /**
  * Deterministic grounded fallback provider used for local development / offline E2E
- * when GEMINI_API_KEY is unset. Grounds strictly in decision_memories + synced sessions.
+ * when GEMINI_API_KEY is unset. Grounds strictly in decision_memories + shared checkpoints / synced sessions.
  */
 export class LocalGroundedTwinProvider implements LlmProvider {
   async answerAsPeerTwin(input: AskTwinInput): Promise<TwinModelOutput> {
@@ -259,14 +323,15 @@ export class LocalGroundedTwinProvider implements LlmProvider {
         mem.question.toLowerCase() === qLower ||
         overlap.length >= Math.min(2, Math.max(1, qTokens.length))
       ) {
+        const authorHandle = mem.handle || input.snapshot.githubLogin;
         return {
           needs_human: false,
-          answer: `Per @${input.snapshot.githubLogin}'s recorded decision on ${input.repo}: ${mem.answer}`,
+          answer: `Per @${authorHandle}'s recorded decision on ${input.repo}: ${mem.answer}`,
           citations: [
             {
               branch: input.snapshot.branch,
               session_timestamp: mem.createdAt,
-              detail: `Decision memory (${mem.id}): "${mem.question}"`,
+              detail: `@${authorHandle} Decision memory (${mem.id}): "${mem.question}"`,
             },
           ],
         };
@@ -279,26 +344,19 @@ export class LocalGroundedTwinProvider implements LlmProvider {
         input.question,
       );
 
-    if (isOverviewQuestion) {
+    if (isOverviewQuestion && input.snapshot.sessions.length > 0) {
       const topSessions = input.snapshot.sessions.slice(0, 3);
-      const citations =
-        topSessions.length > 0
-          ? topSessions.map((s) => ({
-              branch: s.branch || input.snapshot.branch,
-              session_timestamp: s.timestamp,
-              detail: `${s.harness}: ${s.title}`,
-            }))
-          : [
-              {
-                branch: input.snapshot.branch,
-                session_timestamp: input.snapshot.updatedAt,
-                detail: input.snapshot.latestTitle,
-              },
-            ];
+      const citations = topSessions.map((s) => ({
+        branch: s.branch || input.snapshot.branch,
+        session_timestamp: s.timestamp,
+        detail: `@${input.snapshot.githubLogin} (${s.harness}): ${s.title}`,
+      }));
 
       const filesPreview =
         input.snapshot.touchedFiles.slice(0, 8).join(", ") || "clean working tree";
-      const sessionTitles = topSessions.map((s) => `"${s.title}" (${s.branch || input.snapshot.branch})`).join("; ");
+      const sessionTitles = topSessions
+        .map((s) => `"${s.title}" (${s.branch || input.snapshot.branch})`)
+        .join("; ");
 
       return {
         needs_human: false,
@@ -307,7 +365,7 @@ export class LocalGroundedTwinProvider implements LlmProvider {
       };
     }
 
-    // 3. Score synced sessions + commits + touched files for specific technical questions
+    // 3. Score shared checkpoints + synced sessions for specific technical questions
     const scoredSessions = input.snapshot.sessions
       .map((s) => {
         const corpus = [
@@ -334,7 +392,7 @@ export class LocalGroundedTwinProvider implements LlmProvider {
       const best = scoredSessions[0].session;
       const decisionNote =
         best.decisions.length > 0
-          ? ` Key decisions: ${best.decisions.slice(0, 2).join("; ")}.`
+          ? ` Key decisions: ${best.decisions.slice(0, 3).join("; ")}.`
           : "";
       const excerptNote =
         best.excerpts.length > 0
@@ -342,11 +400,11 @@ export class LocalGroundedTwinProvider implements LlmProvider {
           : "";
       return {
         needs_human: false,
-        answer: `In session "${best.title}" on branch \`${best.branch || input.snapshot.branch}\`, @${input.snapshot.githubLogin}'s goal is: ${best.activeGoal}.${decisionNote}${excerptNote}`,
+        answer: `In "${best.title}" on branch \`${best.branch || input.snapshot.branch}\`, @${input.snapshot.githubLogin}'s summary is: ${best.activeGoal}.${decisionNote}${excerptNote}`,
         citations: scoredSessions.slice(0, 2).map(({ session }) => ({
           branch: session.branch || input.snapshot.branch,
           session_timestamp: session.timestamp,
-          detail: session.title,
+          detail: `@${input.snapshot.githubLogin}: ${session.title}`,
         })),
       };
     }
@@ -354,10 +412,94 @@ export class LocalGroundedTwinProvider implements LlmProvider {
     // 4. Otherwise genuinely ungrounded -> escalate to async human inbox!
     return {
       needs_human: true,
-      answer: `This question is not covered in @${input.snapshot.githubLogin}'s synced coding sessions, git commits, or decision memories on \`${input.repo}\` (currently on branch \`${input.snapshot.branch}\`: "${input.snapshot.latestTitle}"). Escalating to @${input.snapshot.githubLogin}'s async inbox.`,
+      answer: `This question is not covered in @${input.snapshot.githubLogin}'s shared checkpoints, synced coding sessions, or decision memories on \`${input.repo}\` (currently on branch \`${input.snapshot.branch}\`: "${input.snapshot.latestTitle}"). Escalating to @${input.snapshot.githubLogin}'s async inbox.`,
       citations: [],
     };
   }
+
+  async answerAcrossPeerTwins(
+    input: AskMultiTwinInput,
+  ): Promise<TwinModelOutput> {
+    const groundedAnswers: Array<{
+      handle: string;
+      out: TwinModelOutput;
+    }> = [];
+
+    for (const peer of input.peers) {
+      const out = await this.answerAsPeerTwin({
+        question: input.question,
+        repo: input.scopeLabel,
+        snapshot: peer.snapshot,
+        memories: peer.memories,
+        openQuestions: peer.openQuestions,
+      });
+      if (!out.needs_human) {
+        groundedAnswers.push({ handle: peer.snapshot.githubLogin, out });
+      }
+    }
+
+    if (groundedAnswers.length > 0) {
+      return {
+        needs_human: false,
+        answer: groundedAnswers
+          .map((g) => `@${g.handle}: ${g.out.answer}`)
+          .join("\n\n"),
+        citations: groundedAnswers.flatMap((g) =>
+          g.out.citations.map((c) => ({
+            ...c,
+            detail: c.detail.includes(`@${g.handle}`)
+              ? c.detail
+              : `@${g.handle}: ${c.detail}`,
+          })),
+        ),
+      };
+    }
+
+    const handles = input.peers.map((p) => `@${p.snapshot.githubLogin}`).join(", ");
+    return {
+      needs_human: true,
+      answer: `This question is not covered in shared checkpoints or decision memories across ${handles} in \`${input.scopeLabel}\`. Escalating to the room's async inbox.`,
+      citations: [],
+    };
+  }
+}
+
+export async function runMultiPeerQuery(
+  llm: LlmProvider,
+  input: AskMultiTwinInput,
+): Promise<TwinModelOutput> {
+  if (llm.answerAcrossPeerTwins) {
+    return llm.answerAcrossPeerTwins(input);
+  }
+  const fallback = new LocalGroundedTwinProvider();
+  const grounded: Array<{ handle: string; out: TwinModelOutput }> = [];
+  for (const peer of input.peers) {
+    const out = await llm.answerAsPeerTwin({
+      question: input.question,
+      repo: input.scopeLabel,
+      snapshot: peer.snapshot,
+      memories: peer.memories,
+      openQuestions: peer.openQuestions,
+    });
+    if (!out.needs_human) {
+      grounded.push({ handle: peer.snapshot.githubLogin, out });
+    }
+  }
+  if (grounded.length > 0) {
+    return {
+      needs_human: false,
+      answer: grounded.map((g) => `@${g.handle}: ${g.out.answer}`).join("\n\n"),
+      citations: grounded.flatMap((g) =>
+        g.out.citations.map((c) => ({
+          ...c,
+          detail: c.detail.includes(`@${g.handle}`)
+            ? c.detail
+            : `@${g.handle}: ${c.detail}`,
+        })),
+      ),
+    };
+  }
+  return fallback.answerAcrossPeerTwins(input);
 }
 
 export function ensureCitationsWhenGrounded(
@@ -377,7 +519,7 @@ export function ensureCitationsWhenGrounded(
         {
           branch: fallbackBranch,
           session_timestamp: fallbackTs,
-          detail: input.snapshot.latestTitle,
+          detail: `@${input.snapshot.githubLogin}: ${input.snapshot.latestTitle}`,
         },
       ],
     };

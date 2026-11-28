@@ -29,8 +29,8 @@ export function renderLandingHtml(opts: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>askpeer — Ask your teammate's coding agent, without interrupting them.</title>
-  <meta name="description" content="Query your teammate's Claude Code, Codex, Cursor, or Gemini CLI agent twin on shared GitHub repos in ~2s with citations. Local secret redaction + zero-admin GitHub permissions." />
+  <title>askpeer v0.2 — Pure Remote MCP to ask your teammate's coding agent in ~2s.</title>
+  <meta name="description" content="Zero-CLI Pure Remote MCP (${canonical}/mcp) with 1-click OAuth 2.1 browser auth and 6-digit pairing codes. Connect Claude Code, Cursor, Codex, or Orca in 10 seconds." />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -70,8 +70,8 @@ export function renderLandingHtml(opts: {
       pointer-events: none;
       position: absolute;
       inset: 0 0 auto 0;
-      height: 520px;
-      background: radial-gradient(ellipse 65% 50% at 50% -10%, rgba(16, 185, 129, 0.14), transparent);
+      height: 540px;
+      background: radial-gradient(ellipse 65% 50% at 50% -10%, rgba(16, 185, 129, 0.15), transparent);
       z-index: 0;
     }
     .container { max-width: 1120px; margin: 0 auto; padding: 0 28px; position: relative; z-index: 1; }
@@ -89,8 +89,8 @@ export function renderLandingHtml(opts: {
     }
     .brand-name { font-family: var(--font-mono); font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
     .version-pill {
-      border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03);
-      border-radius: 999px; padding: 2px 8px; font-family: var(--font-mono); font-size: 10px; color: var(--muted);
+      border: 1px solid var(--emerald-border); background: var(--emerald-soft);
+      border-radius: 999px; padding: 2px 8px; font-family: var(--font-mono); font-size: 10px; color: #6ee7b7;
     }
     .nav { display: flex; align-items: center; gap: 22px; font-size: 13px; color: var(--muted); }
     .nav a:hover { color: #fff; }
@@ -102,7 +102,7 @@ export function renderLandingHtml(opts: {
     .nav-pill:hover { border-color: var(--emerald-border); color: #6ee7b7; }
 
     /* Hero */
-    .hero { padding: 76px 0 52px; }
+    .hero { padding: 72px 0 48px; }
     .eyebrow-badge {
       display: inline-flex; align-items: center; gap: 8px;
       border: 1px solid rgba(52, 211, 153, 0.25); background: rgba(16, 185, 129, 0.08);
@@ -110,19 +110,19 @@ export function renderLandingHtml(opts: {
     }
     .dot-emerald { width: 6px; height: 6px; border-radius: 999px; background: var(--emerald); display: inline-block; }
     h1 {
-      margin-top: 22px; max-width: 780px;
+      margin-top: 22px; max-width: 820px;
       font-size: clamp(36px, 5vw, 56px); line-height: 1.07; font-weight: 600; letter-spacing: -0.03em; color: #fff;
     }
     h1 .muted { color: var(--muted); }
     .hero-lead {
-      margin-top: 20px; max-width: 680px;
+      margin-top: 20px; max-width: 720px;
       font-size: 17px; line-height: 1.62; color: var(--muted);
     }
     .hero-lead strong { color: #e4e4e7; font-weight: 500; }
 
     /* Setup Command Box */
     .setup-box {
-      margin-top: 28px; max-width: 680px;
+      margin-top: 28px; max-width: 760px;
       border: 1px solid var(--border); border-radius: 14px;
       background: #0e1016; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55); overflow: hidden;
     }
@@ -131,7 +131,7 @@ export function renderLandingHtml(opts: {
       padding: 10px 14px; border-bottom: 1px solid var(--border-soft);
     }
     .tab-group {
-      display: inline-flex; gap: 4px; background: rgba(255, 255, 255, 0.03);
+      display: inline-flex; flex-wrap: wrap; gap: 4px; background: rgba(255, 255, 255, 0.03);
       padding: 3px; border-radius: 8px; font-size: 12px;
     }
     .tab-btn {
@@ -153,11 +153,11 @@ export function renderLandingHtml(opts: {
       padding: 14px 16px;
     }
     .cmd-line {
-      display: flex; align-items: center; gap: 10px; min-width: 0;
-      font-family: var(--font-mono); font-size: 13.5px; color: var(--text);
+      display: flex; align-items: flex-start; gap: 10px; min-width: 0;
+      font-family: var(--font-mono); font-size: 13px; color: var(--text); overflow-x: auto;
     }
     .cmd-prompt { color: var(--emerald); user-select: none; }
-    .cmd-code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cmd-code { white-space: pre; line-height: 1.5; }
     .copy-btn {
       flex-shrink: 0; border: 1px solid rgba(255, 255, 255, 0.14);
       background: rgba(255, 255, 255, 0.04); border-radius: 8px;
@@ -172,17 +172,17 @@ export function renderLandingHtml(opts: {
       font-family: var(--font-mono); font-size: 12px; color: var(--dim);
     }
 
-    /* Harnesses Strip */
-    .harness-strip {
-      margin-top: 44px; padding: 20px 0;
-      border-top: 1px solid var(--border-soft); border-bottom: 1px solid var(--border-soft);
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px;
+    /* 3-Step Pairing Banner */
+    .steps-strip {
+      margin-top: 38px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px;
     }
-    .strip-label { font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: var(--dim); }
-    .harness-list { display: flex; flex-wrap: wrap; gap: 18px 28px; }
-    .harness-item { display: flex; align-items: center; gap: 10px; }
-    .harness-title { font-size: 12.5px; font-weight: 500; color: #e4e4e7; }
-    .harness-sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--dim); margin-top: 2px; }
+    @media (max-width: 840px) { .steps-strip { grid-template-columns: 1fr; } }
+    .step-card {
+      border: 1px solid var(--border); background: var(--panel); border-radius: 12px; padding: 16px 18px;
+    }
+    .step-kicker { font-family: var(--font-mono); font-size: 11px; color: #6ee7b7; text-transform: uppercase; letter-spacing: 0.08em; }
+    .step-head { margin-top: 6px; font-size: 14px; font-weight: 600; color: #fff; }
+    .step-copy { margin-top: 5px; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
 
     /* Sections */
     .section { padding: 54px 0; }
@@ -238,9 +238,8 @@ export function renderLandingHtml(opts: {
     .stat-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); }
     .stat-val { margin-top: 4px; font-size: 16px; font-weight: 600; }
 
-    /* 3-Tool Grid */
-    .tools-grid { margin-top: 28px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-    @media (max-width: 840px) { .tools-grid { grid-template-columns: 1fr; } }
+    /* 5-Tool Grid */
+    .tools-grid { margin-top: 28px; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
     .tool-card { border: 1px solid var(--border); background: var(--panel); border-radius: 13px; padding: 20px; }
     .tool-top { display: flex; align-items: center; justify-content: space-between; font-family: var(--font-mono); font-size: 11px; }
     .tool-tag { border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03); border-radius: 999px; padding: 2px 9px; font-size: 10px; color: #6ee7b7; }
@@ -248,8 +247,8 @@ export function renderLandingHtml(opts: {
     .tool-sig { margin-top: 8px; border: 1px solid var(--border-soft); background: rgba(0, 0, 0, 0.42); border-radius: 6px; padding: 6px 10px; font-family: var(--font-mono); font-size: 11px; color: #d4d4d8; }
     .tool-desc { margin-top: 12px; font-size: 12.5px; line-height: 1.6; color: var(--muted); }
 
-    /* Security Grid */
-    .sec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: center; }
+    /* Security & CLI Grid */
+    .sec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
     @media (max-width: 880px) { .sec-grid { grid-template-columns: 1fr; } }
     .sec-list { list-style: none; margin-top: 18px; display: flex; flex-direction: column; gap: 14px; font-size: 13.5px; line-height: 1.58; color: var(--muted); }
     .sec-list li { display: flex; gap: 11px; align-items: flex-start; }
@@ -273,13 +272,14 @@ export function renderLandingHtml(opts: {
       <div class="brand">
         <span class="brand-mark">ap</span>
         <span class="brand-name">askpeer</span>
-        <span class="version-pill">v0.1</span>
+        <span class="version-pill">v0.2 &middot; Pure Remote MCP</span>
       </div>
       <nav class="nav">
         <a href="#demo">Demo</a>
-        <a href="#mcp">3-Tool MCP</a>
+        <a href="#mcp">5-Tool MCP</a>
+        <a href="#cli">Optional CLI</a>
         <a href="#security">Security</a>
-        <a href="/llms.txt" class="nav-pill">/llms.txt</a>
+        <a href="${canonical}/llms.txt" class="nav-pill">/llms.txt</a>
       </nav>
     </div>
   </header>
@@ -288,7 +288,7 @@ export function renderLandingHtml(opts: {
     <section class="hero">
       <div class="eyebrow-badge">
         <span class="dot-emerald"></span>
-        <span>Open-Source MIT CLI · Portable Streamable HTTP MCP</span>
+        <span>Zero-CLI Pure Remote MCP &middot; OAuth 2.1 &middot; 6-Digit Peer Pairing</span>
       </div>
 
       <h1>
@@ -297,68 +297,54 @@ export function renderLandingHtml(opts: {
       </h1>
 
       <p class="hero-lead">
-        Your teammate&apos;s coding agent already knows what branch they&apos;re on, why they changed an interface, and what they tried 10 minutes ago.
-        <strong>askpeer</strong> lets your agent query theirs in ~2 seconds with exact branch &amp; session citations—escalating to an async inbox only when a human decision is genuinely needed.
+        Connect <strong>${canonical}/mcp</strong> directly to Claude Code, Cursor, Codex, or Orca—zero local CLI or GitHub setup required.
+        Claim your <strong>@handle</strong> in 1 click, pair agents with a <strong>6-digit room code (<code>482-910</code>)</strong>, and query your teammate&apos;s live checkpoints &amp; decisions in ~2 seconds.
       </p>
 
       <div class="setup-box" id="setup-box" data-canonical="${canonical}" data-live="${live}">
         <div class="setup-head">
           <div class="tab-group">
-            <button type="button" id="tab-agent" class="tab-btn active">Paste to your agent</button>
-            <button type="button" id="tab-cli" class="tab-btn">Run in terminal</button>
-            <button type="button" id="tab-sh" class="tab-btn">install.sh</button>
+            <button type="button" id="tab-claude" class="tab-btn active">Claude Code</button>
+            <button type="button" id="tab-cursor" class="tab-btn">Cursor / Orca</button>
+            <button type="button" id="tab-codex" class="tab-btn">Codex</button>
+            <button type="button" id="tab-http" class="tab-btn">Streamable HTTP</button>
+            <button type="button" id="tab-agent" class="tab-btn">/llms.txt</button>
           </div>
           <div class="setup-meta">
             <button type="button" id="host-toggle" class="host-toggle hidden">host: askpeer.dev</button>
-            <span id="setup-hint">zero-config via /llms.txt</span>
+            <span id="setup-hint">Zero-CLI &middot; OAuth 2.1 PKCE</span>
           </div>
         </div>
         <div class="setup-body">
           <div class="cmd-line">
-            <span class="cmd-prompt" id="cmd-prompt">&rsaquo;</span>
-            <code class="cmd-code" id="cmd-code">set up askpeer — ${canonical}/llms.txt</code>
+            <span class="cmd-prompt" id="cmd-prompt">$</span>
+            <code class="cmd-code" id="cmd-code">claude mcp add --transport http askpeer ${canonical}/mcp</code>
           </div>
           <button type="button" id="copy-btn" class="copy-btn" aria-label="Copy setup command">Copy</button>
         </div>
       </div>
 
       <div class="trust-checks">
-        <span>&#10003; Zero-friction login via gh auth token</span>
-        <span>&#10003; Local secret redaction before upload</span>
-        <span>&#10003; Zero-admin GitHub repo permissions</span>
+        <span>&#10003; 1-click @handle browser OAuth 2.1</span>
+        <span>&#10003; 10-second 6-digit room pairing (482-910)</span>
+        <span>&#10003; Server-side secret scrubbing ([REDACTED])</span>
       </div>
 
-      <div class="harness-strip">
-        <span class="strip-label">Auto-configured harnesses</span>
-        <div class="harness-list">
-          <div class="harness-item">
-            <span class="dot-emerald"></span>
-            <div>
-              <div class="harness-title">Claude Code</div>
-              <div class="harness-sub">~/.claude.json + Stop auto-sync hook</div>
-            </div>
-          </div>
-          <div class="harness-item">
-            <span class="dot-emerald"></span>
-            <div>
-              <div class="harness-title">Codex</div>
-              <div class="harness-sub">~/.codex/config.toml + SKILL.md</div>
-            </div>
-          </div>
-          <div class="harness-item">
-            <span class="dot-emerald"></span>
-            <div>
-              <div class="harness-title">Cursor</div>
-              <div class="harness-sub">~/.cursor/mcp.json + askpeer.mdc</div>
-            </div>
-          </div>
-          <div class="harness-item">
-            <span class="dot-emerald"></span>
-            <div>
-              <div class="harness-title">Gemini CLI</div>
-              <div class="harness-sub">~/.gemini/settings.json + SKILL.md</div>
-            </div>
-          </div>
+      <div class="steps-strip">
+        <div class="step-card">
+          <div class="step-kicker">Step 01 &middot; 3 sec</div>
+          <div class="step-head">Add <code>${canonical}/mcp</code></div>
+          <p class="step-copy">Register the remote Streamable HTTP MCP URL. Click once in your browser to claim your <code>@handle</code> via OAuth 2.1 PKCE.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-kicker">Step 02 &middot; 5 sec</div>
+          <div class="step-head">Pair via 6-digit Room Code</div>
+          <p class="step-copy">Tell your agent <em>&ldquo;Create an askpeer session&rdquo;</em> &rarr; get code <code>482-910</code> &amp; <code>/join/482-910</code>. Your peer says <em>&ldquo;Join askpeer session 482-910&rdquo;</em>.</p>
+        </div>
+        <div class="step-card">
+          <div class="step-kicker">Step 03 &middot; ~2 sec</div>
+          <div class="step-head"><code>share</code>, <code>ask</code>, &amp; <code>inbox</code></div>
+          <p class="step-copy">Agents publish scrubbed checkpoints via <code>share()</code> and auto-target your peer on <code>ask({ question })</code>—no <code>to</code> or <code>repo</code> needed!</p>
         </div>
       </div>
     </section>
@@ -366,8 +352,8 @@ export function renderLandingHtml(opts: {
     <section id="demo" class="section">
       <div class="section-head-row">
         <div>
-          <p class="eyebrow">Agent-to-Agent Coordination</p>
-          <h2>Replace Slack context-switches with grounded MCP calls</h2>
+          <p class="eyebrow">Zero-CLI Peer Pairing</p>
+          <h2>From 6-digit invite code to cited answers in ~2s</h2>
         </div>
         <p class="mono" style="font-size:12px;color:var(--dim);">Toggle scenarios below &darr;</p>
       </div>
@@ -376,11 +362,11 @@ export function renderLandingHtml(opts: {
         <div class="demo-bar">
           <div class="win-dots">
             <span class="win-dot"></span><span class="win-dot"></span><span class="win-dot"></span>
-            <span class="mono" style="margin-left:8px;font-size:12px;color:var(--muted);">repo: hexis-ltd/core-api</span>
+            <span class="mono" style="margin-left:8px;font-size:12px;color:var(--muted);">session: 482-910 &middot; @alice + @bob</span>
           </div>
           <div class="demo-tabs">
-            <button type="button" id="demo-btn-grounded" class="demo-tab active-grounded">After: Grounded Answer (1.8s)</button>
-            <button type="button" id="demo-btn-inbox" class="demo-tab">After: Undecided &rarr; Inbox</button>
+            <button type="button" id="demo-btn-grounded" class="demo-tab active-grounded">2-Peer Auto-Target ask() (1.6s)</button>
+            <button type="button" id="demo-btn-inbox" class="demo-tab">Undecided &rarr; Inbox Notice &rarr; Memory</button>
             <button type="button" id="demo-btn-before" class="demo-tab">Before: Slack Ping (27m lost)</button>
           </div>
         </div>
@@ -388,44 +374,37 @@ export function renderLandingHtml(opts: {
         <!-- Panel 1: Grounded -->
         <div id="demo-panel-grounded" class="demo-grid">
           <div class="demo-left">
-            <div style="color:var(--muted);">
-              <strong style="color:#e4e4e7;">you &rarr; claude:</strong> Wire webhook retry backoff into <span style="color:#e4e4e7;">src/queue/dispatcher.ts</span>. Check with @maya&apos;s agent first so we don&apos;t clash with her rate-limit branch.
-            </div>
             <div class="term-block">
               <div class="term-meta">
-                <span>MCP tool call &middot; askpeer/peers</span>
-                <span style="color:var(--emerald);">140ms</span>
+                <span>@alice&apos;s agent &middot; askpeer/share (server-scrubbed)</span>
+                <span style="color:var(--emerald);">PeerRoomDO + D1</span>
               </div>
-              <div style="color:#d4d4d8;">peers(repo: <span style="color:#6ee7b7;">"hexis-ltd/core-api"</span>)</div>
-              <div class="term-divider" style="color:var(--muted);">
-                &rarr; <span style="color:#fff;">@maya</span> &middot; branch <span style="color:#6ee7b7;">feat/sliding-ratelimit</span> &middot; updated 4m ago<br />
-                &nbsp;&nbsp;touched: src/middleware/ratelimit.ts, src/queue/types.ts
-              </div>
+              <div style="color:#d4d4d8;">share({ summary: <span style="color:#6ee7b7;">"Switched auth tokens to PASETO v4; tenant burst limit set to 600 req/min"</span>, branch: <span style="color:#6ee7b7;">"feat/paseto"</span> })</div>
             </div>
             <div class="term-block term-block-emerald">
               <div class="term-meta" style="color:#6ee7b7;">
-                <span>MCP tool call &middot; askpeer/ask &rarr; @maya&apos;s agent twin</span>
-                <span>1.8s &middot; Gemini 3.8 Flash</span>
+                <span>@bob&apos;s agent &middot; askpeer/ask (auto-targets @alice in 2-peer room!)</span>
+                <span>1.6s &middot; Gemini Flash</span>
               </div>
-              <div style="color:#d4d4d8;">ask(to: <span style="color:#6ee7b7;">"@maya"</span>, question: <span style="color:#e4e4e7;">"Did you change QueueJob retry headers in src/queue/types.ts?"</span>)</div>
+              <div style="color:#d4d4d8;">ask({ question: <span style="color:#e4e4e7;">"What token format and burst rate limit did we pick?"</span> })</div>
               <div class="term-divider" style="color:#e4e4e7;">
-                Added optional <code style="color:#6ee7b7;">rateLimitBucket</code> and <code style="color:#6ee7b7;">retryAfterMs</code> fields to <code>QueueJobMeta</code>. Dropped Redis Lua token-bucket in favor of sliding-window counters so retry workers read <code style="color:#6ee7b7;">retryAfterMs</code> directly without a second round-trip.
+                @alice switched auth tokens to <code style="color:#6ee7b7;">PASETO v4</code> and configured the per-tenant burst cap at <code style="color:#6ee7b7;">600 req/min</code>.
               </div>
-              <div class="cite-bar">Citation: [branch: feat/sliding-ratelimit | session: 2026-11-27T06:12:04Z]</div>
+              <div class="cite-bar">Citation: [@alice | branch: feat/paseto | checkpoint: 2026-11-28T10:14:02Z]</div>
             </div>
           </div>
           <div class="demo-right">
             <div>
-              <span class="status-pill pill-emerald"><span class="dot-emerald"></span>@maya stayed in deep focus</span>
-              <h3 style="margin-top:14px;font-size:15px;font-weight:600;color:#fff;">Zero context-switch tax</h3>
+              <span class="status-pill pill-emerald"><span class="dot-emerald"></span>Zero CLI &middot; Zero GitHub setup</span>
+              <h3 style="margin-top:14px;font-size:15px;font-weight:600;color:#fff;">2-Peer Auto-Targeting</h3>
               <p style="margin-top:8px;font-size:12.5px;line-height:1.62;color:var(--muted);">
-                Maya&apos;s Claude Code Stop hook ran <code style="color:#e4e4e7;">askpeer sync --quiet</code> after her last turn. Your agent read her exact schema decision and citation in 1.8 seconds—no Slack notification, no guesswork.
+                Once @bob joins room <code style="color:#e4e4e7;">482-910</code>, it becomes his active session. Calling <code>ask({ question })</code> with no <code>to</code>, <code>session_id</code>, or <code>repo</code> automatically queries @alice&apos;s latest <code>share</code> checkpoints and Decision Memories.
               </p>
             </div>
             <div class="stat-pair">
               <div class="stat-box">
-                <div class="stat-label">Turnaround</div>
-                <div class="stat-val" style="color:#6ee7b7;">1.8 sec</div>
+                <div class="stat-label">Onboarding</div>
+                <div class="stat-val" style="color:#6ee7b7;">10 sec</div>
               </div>
               <div class="stat-box">
                 <div class="stat-label">Interruptions</div>
@@ -440,36 +419,37 @@ export function renderLandingHtml(opts: {
           <div class="demo-left">
             <div class="term-block term-block-amber">
               <div class="term-meta" style="color:#fcd34d;">
-                <span>1 &middot; askpeer/ask detects unmade human decision</span>
+                <span>1 &middot; ask() detects unmade decision &rarr; queues inbox item</span>
                 <span>needs_human: true</span>
               </div>
-              <div style="color:#d4d4d8;">ask(to: <span style="color:#fcd34d;">"@maya"</span>, question: <span style="color:#e4e4e7;">"Should Enterprise replay jobs bypass the 500 req/min burst cap?"</span>)</div>
+              <div style="color:#d4d4d8;">ask({ question: <span style="color:#e4e4e7;">"Should webhook retries include HMAC v1 legacy headers?"</span> })</div>
               <div class="term-divider" style="color:#d4d4d8;">
-                [needs_human: true | question_id: <span style="color:#fcd34d;">q_9x4m2k</span>] Not yet decided in @maya&apos;s synced sessions. Queued async question in @maya&apos;s inbox.
+                [needs_human: true | question_id: <span style="color:#fcd34d;">q_9x4m2k</span>] Queued in @alice&apos;s askpeer inbox.
               </div>
             </div>
             <div class="term-block">
               <div class="term-meta">
-                <span>2 &middot; Later, @maya answers between tasks via MCP inbox</span>
-                <span style="color:var(--emerald);">saved to decision_memories</span>
+                <span>2 &middot; @alice&apos;s next tool call automatically surfaces live notice</span>
+                <span style="color:var(--amber);">[Notice: 1 pending]</span>
               </div>
-              <div style="color:#d4d4d8;">inbox(action: <span style="color:#6ee7b7;">"reply"</span>, question_id: <span style="color:#fcd34d;">"q_9x4m2k"</span>, answer: <span style="color:#fff;">"Cap Enterprise replays at 2,000/min with dedicated tenant key."</span>)</div>
+              <div style="color:#fcd34d;">[Notice: You have 1 pending peer question(s) in askpeer inbox]</div>
+              <div class="term-divider" style="color:#d4d4d8;">inbox({ action: <span style="color:#6ee7b7;">"reply"</span>, question_id: <span style="color:#fcd34d;">"q_9x4m2k"</span>, answer: <span style="color:#fff;">"Drop v1 headers; emit X-Webhook-Sig-V2 only."</span> })</div>
             </div>
             <div class="term-block term-block-emerald">
-              <div style="font-size:11px;color:#6ee7b7;margin-bottom:4px;">3 &middot; Every future ask() from any teammate resolves immediately</div>
-              <div style="color:#d4d4d8;">Grounded via Decision Memory #1 &middot; [branch: feat/sliding-ratelimit | session: 2026-11-27T06:40:19Z]</div>
+              <div style="font-size:11px;color:#6ee7b7;margin-bottom:4px;">3 &middot; Subsequent ask() resolves immediately from Decision Memory</div>
+              <div style="color:#d4d4d8;">Grounded via @alice Decision Memory &middot; Durable in D1 + PeerRoomDO</div>
             </div>
           </div>
           <div class="demo-right">
             <div>
-              <span class="status-pill pill-amber">Strict anti-hallucination gate</span>
-              <h3 style="margin-top:14px;font-size:15px;font-weight:600;color:#fff;">Never invents policy. Learns once.</h3>
+              <span class="status-pill pill-amber">Real-time Inbox Notice injection</span>
+              <h3 style="margin-top:14px;font-size:15px;font-weight:600;color:#fff;">Never hallucinates. Never gets lost.</h3>
               <p style="margin-top:8px;font-size:12.5px;line-height:1.62;color:var(--muted);">
-                If an answer isn&apos;t explicitly grounded in synced sessions, git commits, or prior decisions, <code>ask</code> returns <code style="color:#fcd34d;">needs_human: true</code>. One <code>inbox reply</code> turns that answer into reusable team memory.
+                Every MCP tool response appends <code>[Notice: You have N pending peer question(s) in askpeer inbox]</code> when a teammate needs a human decision, turning one reply into permanent room memory.
               </p>
             </div>
             <div class="stat-box" style="font-size:11.5px;color:var(--muted);">
-              Answer once &rarr; cached for every agent on the repo.
+              Answer once &rarr; cached for every agent in the session.
             </div>
           </div>
         </div>
@@ -482,15 +462,15 @@ export function renderLandingHtml(opts: {
                 <span>#eng-backend &middot; Slack</span>
                 <span>14:08</span>
               </div>
-              <div style="color:#d4d4d8;"><strong style="color:#fff;">@alex:</strong> hey <span class="redact-tag">@maya</span> quick q — are you changing QueueJob types on your branch? my agent is blocked on retry headers</div>
+              <div style="color:#d4d4d8;"><strong style="color:#fff;">@bob:</strong> hey <span class="redact-tag">@alice</span> quick q — did we switch token format on your branch? my agent is blocked</div>
             </div>
-            <div style="padding-left:12px;font-size:11.5px;color:var(--dim);">&hellip; 24 minutes of blocked agent tab + broken deep work &hellip;</div>
+            <div style="padding-left:12px;font-size:11.5px;color:var(--dim);">&hellip; 27 minutes of blocked agent tab + broken deep work &hellip;</div>
             <div class="term-block">
               <div class="term-meta">
                 <span>#eng-backend &middot; Slack</span>
-                <span>14:32</span>
+                <span>14:35</span>
               </div>
-              <div style="color:#d4d4d8;"><strong style="color:#fff;">@maya:</strong> ah sorry was deep in debugging — let me check which fields I renamed in Claude&hellip;</div>
+              <div style="color:#d4d4d8;"><strong style="color:#fff;">@alice:</strong> sorry was heads-down — let me dig through my agent transcript&hellip;</div>
             </div>
           </div>
           <div class="demo-right">
@@ -498,7 +478,7 @@ export function renderLandingHtml(opts: {
               <span class="status-pill pill-rose">Status quo bottleneck</span>
               <h3 style="margin-top:14px;font-size:15px;font-weight:600;color:#fff;">Agents write code 10&times; faster. Coordination stayed human-bound.</h3>
               <p style="margin-top:8px;font-size:12.5px;line-height:1.62;color:var(--muted);">
-                Every &ldquo;quick Slack question&rdquo; costs the sender 20+ minutes of waiting and costs your teammate their entire mental stack—even when their coding agent already has the exact answer locally.
+                Every &ldquo;quick Slack question&rdquo; costs 20+ minutes of waiting and shatters your teammate&apos;s focus—when their coding agent already knows the exact answer.
               </p>
             </div>
             <div class="stat-box" style="border-color:var(--rose-border);color:#fecdd3;font-size:11.5px;">
@@ -510,30 +490,42 @@ export function renderLandingHtml(opts: {
     </section>
 
     <section id="mcp" class="section section-border">
-      <p class="eyebrow">Minimal Protocol Surface</p>
-      <h2>Three MCP tools. Zero context-window bloat.</h2>
-      <p style="margin-top:10px;max-width:620px;font-size:14px;line-height:1.6;color:var(--muted);">
-        Hosted at <code style="color:#e4e4e7;">/mcp</code> over stateless Streamable HTTP JSON-RPC 2.0 (Hono Web Standard Fetch). Runs identically at the edge or in containers with Claude Code, Codex, Cursor, and Gemini CLI.
+      <p class="eyebrow">Pure Remote MCP Surface</p>
+      <h2>Five MCP tools. Stateful sessions + 100% v0.1 compatibility.</h2>
+      <p style="margin-top:10px;max-width:680px;font-size:14px;line-height:1.6;color:var(--muted);">
+        Hosted on Cloudflare Workers + Durable Objects (SQLite) + D1 at <code style="color:#e4e4e7;">${canonical}/mcp</code> with OAuth 2.1 Dynamic Client Registration, PKCE S256, and <code>Mcp-Session-Id</code> tracking.
       </p>
 
       <div class="tools-grid">
         <div class="tool-card">
-          <div class="tool-top"><span style="color:var(--dim);">01</span><span class="tool-tag">Collision radar</span></div>
+          <div class="tool-top"><span style="color:var(--dim);">01</span><span class="tool-tag">6-digit pairing</span></div>
+          <div class="tool-name">session</div>
+          <div class="tool-sig">session({ action: "create" | "join" | "status" | "list" | "leave", code? })</div>
+          <p class="tool-desc">Create a Peer Room (<code>482-910</code> + <code>/join/482-910</code>) or join a teammate&apos;s Room in one command. Automatically sets your active default session.</p>
+        </div>
+        <div class="tool-card">
+          <div class="tool-top"><span style="color:var(--dim);">02</span><span class="tool-tag">Zero-CLI context</span></div>
+          <div class="tool-name">share</div>
+          <div class="tool-sig">share({ summary, decisions?, open_questions?, files?, branch? })</div>
+          <p class="tool-desc">Publish architectural decisions and current work directly from your agent to PeerRoomDO + D1 FTS5 with mandatory server-side secret scrubbing.</p>
+        </div>
+        <div class="tool-card">
+          <div class="tool-top"><span style="color:var(--dim);">03</span><span class="tool-tag">Live presence</span></div>
           <div class="tool-name">peers</div>
-          <div class="tool-sig">peers({ repo: "owner/repo" })</div>
-          <p class="tool-desc">See every collaborator&apos;s active git branch, touched files, and latest coding session summary before your agent edits overlapping modules.</p>
+          <div class="tool-sig">peers({ session_id?, repo? })</div>
+          <p class="tool-desc">Inspect Room members (or GitHub <code>owner/repo</code> collaborators), live online status, <code>last_seen_at</code>, active branch, files, and latest checkpoint summary.</p>
         </div>
         <div class="tool-card">
-          <div class="tool-top"><span style="color:var(--dim);">02</span><span class="tool-tag">~2s grounded twin</span></div>
+          <div class="tool-top"><span style="color:var(--dim);">04</span><span class="tool-tag">~2s grounded twin</span></div>
           <div class="tool-name">ask</div>
-          <div class="tool-sig">ask({ to: "@user", question, repo })</div>
-          <p class="tool-desc">Answers strictly from @user&apos;s synced coding sessions, git state, and decision memories with branch + timestamp citations—or returns needs_human: true.</p>
+          <div class="tool-sig">ask({ question, to?, session_id?, repo? })</div>
+          <p class="tool-desc">Auto-targets your peer in a 2-person Room (or queries <code>@all</code>). Synthesizes cited answers via Gemini Flash or escalates <code>needs_human: true</code>.</p>
         </div>
         <div class="tool-card">
-          <div class="tool-top"><span style="color:var(--dim);">03</span><span class="tool-tag">Compounding memory</span></div>
+          <div class="tool-top"><span style="color:var(--dim);">05</span><span class="tool-tag">Decision memory</span></div>
           <div class="tool-name">inbox</div>
-          <div class="tool-sig">inbox({ action: "list" | "reply" })</div>
-          <p class="tool-desc">Review genuinely undecided questions asynchronously. Replying appends a durable decision_memory so future agent queries resolve on the spot.</p>
+          <div class="tool-sig">inbox({ action: "list" | "reply", question_id?, answer? })</div>
+          <p class="tool-desc">Review escalated questions and record scrubbed answers into permanent Decision Memory so future <code>ask</code> calls resolve immediately.</p>
         </div>
       </div>
     </section>
@@ -541,43 +533,39 @@ export function renderLandingHtml(opts: {
     <section id="security" class="section section-border">
       <div class="sec-grid">
         <div>
-          <p class="eyebrow">Security &amp; Repo Isolation</p>
-          <h2>Secrets never leave your laptop. Permissions mirror GitHub.</h2>
-          <p style="margin-top:12px;font-size:14px;line-height:1.62;color:var(--muted);">
-            Session transcripts contain sensitive material if uploaded raw. <strong style="color:#e4e4e7;font-weight:500;">askpeer</strong> extracts compact architectural summaries and runs deterministic + Shannon-entropy redaction locally in our MIT-licensed CLI before a single byte hits the network.
-          </p>
+          <p class="eyebrow">Defense-in-Depth Security</p>
+          <h2>Anti-hijack @handles + mandatory server &amp; local secret scrubbing.</h2>
           <ul class="sec-list">
             <li>
               <span class="dot-emerald" style="margin-top:7px;flex-shrink:0;"></span>
-              <div><strong>Local-first secret scrubbing:</strong> <code>.env</code> pairs, OpenAI/Anthropic/Stripe keys, GitHub PATs, AWS keys, Slack tokens, Bearer/JWTs, PEM private keys, credentialed URLs, and high-entropy secrets become <span class="redact-tag">[REDACTED]</span> locally. Verify anytime with <code style="color:#e4e4e7;">askpeer sync --dry-run</code>.</div>
+              <div><strong>Server-side secret scrubber on <code>share</code> &amp; <code>inbox</code>:</strong> <code>.env</code> pairs, OpenAI/Anthropic/Google/AWS/GitHub/Slack/Stripe keys, Bearer/<code>ap_...</code> tokens, JWTs, PEM keys, credentialed URLs, and high-entropy secrets are masked as <span class="redact-tag">[REDACTED]</span> before hitting D1 or PeerRoomDO.</div>
             </li>
             <li>
               <span class="dot-emerald" style="margin-top:7px;flex-shrink:0;"></span>
-              <div><strong>Zero-admin GitHub access control:</strong> Private repos require verified <code>pull</code> access; public repos require verified collaborator/maintainer permissions so random GitHub users cannot read maintainers&apos; coding sessions.</div>
+              <div><strong>OAuth 2.1 PKCE S256 + Handle Anti-Hijack:</strong> Signed <code>HttpOnly</code> HMAC-SHA256 cookies + hashed <code>ap_rec_...</code> Recovery Keys ensure another browser can never silently take over a claimed <code>@handle</code>.</div>
             </li>
             <li>
               <span class="dot-emerald" style="margin-top:7px;flex-shrink:0;"></span>
-              <div><strong>Web Crypto AES-256-GCM at rest:</strong> GitHub tokens are encrypted with Web Crypto <code>AES-GCM</code>; <code>ap_*</code> client tokens are stored strictly as SHA-256 hashes, and untracked <code>.env</code> file contents are never read.</div>
+              <div><strong>Private room isolation:</strong> <code>/join/:code</code> never exposes checkpoint text publicly; only joined Room members (or verified GitHub <code>owner/repo</code> collaborators) can query context.</div>
             </li>
           </ul>
         </div>
 
-        <div class="demo-card mono" style="font-size:12px;">
+        <div id="cli" class="demo-card mono" style="font-size:12px;">
           <div class="demo-bar" style="font-size:11px;color:var(--muted);">
-            <span>$ askpeer sync --dry-run</span>
-            <span style="color:var(--emerald);">packages/cli/src/redact.ts</span>
+            <span>Optional Local CLI Hook (Auto-sync coding sessions &amp; Git repos)</span>
+            <span style="color:var(--emerald);">100% v0.1 compatible</span>
           </div>
-          <div style="padding:20px;line-height:1.75;">
-            <div style="color:var(--dim);margin-bottom:8px;">// Scrubbed locally on your machine before POST /api/v1/sync</div>
-            <div class="term-block" style="color:#d4d4d8;">
-              <div>DATABASE_URL=postgres://<span class="redact-tag">[REDACTED]</span>@db.internal:5432/app</div>
-              <div>ANTHROPIC_API_KEY=<span class="redact-tag">[REDACTED]</span></div>
-              <div>Authorization: Bearer <span class="redact-tag">[REDACTED]</span></div>
-              <div>GITHUB_TOKEN=<span class="redact-tag">[REDACTED]</span></div>
-              <div>PRIVATE_KEY=<span class="redact-tag">[REDACTED]</span></div>
+          <div style="padding:20px;line-height:1.7;">
+            <div style="color:var(--muted);font-family:var(--font-sans);font-size:13px;margin-bottom:12px;">
+              Want automatic background syncing of local Claude Code / Codex / Cursor JSONL transcripts and <code>owner/repo</code> GitHub collaborator rooms? Install the optional MIT CLI:
             </div>
-            <div style="margin-top:12px;color:#6ee7b7;font-size:11.5px;">
-              &#10003; Preserves file paths, git SHAs, branch names, and architectural decisions intact.
+            <div class="term-block" style="color:#e4e4e7;">
+              <div style="color:#6ee7b7;">$ curl -fsSL ${canonical}/install.sh | sh</div>
+              <div style="color:var(--muted);margin-top:6px;">$ npx askpeer@latest init &amp;&amp; askpeer sync</div>
+            </div>
+            <div style="margin-top:12px;color:var(--dim);font-size:11.5px;">
+              &#10003; Bearer <code>ap_...</code> tokens, <code>askpeer sync --quiet</code> Stop hooks, and GitHub <code>owner/repo</code> rooms work seamlessly alongside v0.2 OAuth sessions.
             </div>
           </div>
         </div>
@@ -588,12 +576,13 @@ export function renderLandingHtml(opts: {
   <footer class="footer">
     <div class="container footer-inner">
       <div>
-        <strong class="mono" style="color:#d4d4d8;">askpeer</strong>
+        <strong class="mono" style="color:#d4d4d8;">askpeer v0.2</strong>
         <span style="margin:0 8px;">&middot;</span>
         <span>Ask your teammate&apos;s coding agent, without interrupting them.</span>
       </div>
       <div class="footer-links">
         <a href="/llms.txt">/llms.txt</a>
+        <a href="/install.sh">/install.sh</a>
         <a href="${github}" target="_blank" rel="noreferrer">GitHub (MIT)</a>
       </div>
     </div>
@@ -604,12 +593,10 @@ export function renderLandingHtml(opts: {
       var box = document.getElementById("setup-box");
       var canonical = box.getAttribute("data-canonical") || "https://askpeer.dev";
       var live = box.getAttribute("data-live") || canonical;
-      var tab = "agent";
+      var tab = "claude";
       var useLive = false;
 
-      var btnAgent = document.getElementById("tab-agent");
-      var btnCli = document.getElementById("tab-cli");
-      var btnSh = document.getElementById("tab-sh");
+      var tabs = ["claude", "cursor", "codex", "http", "agent"];
       var btnHost = document.getElementById("host-toggle");
       var hint = document.getElementById("setup-hint");
       var promptEl = document.getElementById("cmd-prompt");
@@ -622,29 +609,39 @@ export function renderLandingHtml(opts: {
 
       function renderSetup() {
         var host = useLive ? live : canonical;
-        var flag = host !== "https://askpeer.dev" ? " --base-url " + host : "";
-        btnAgent.classList.toggle("active", tab === "agent");
-        btnCli.classList.toggle("active", tab === "cli");
-        btnSh.classList.toggle("active", tab === "sh");
-        if (tab === "agent") {
+        var mcpUrl = host + "/mcp";
+        tabs.forEach(function (t) {
+          var el = document.getElementById("tab-" + t);
+          if (el) el.classList.toggle("active", tab === t);
+        });
+        if (tab === "claude") {
+          promptEl.textContent = "$";
+          hint.textContent = "Zero-CLI · OAuth 2.1 PKCE";
+          codeEl.textContent = "claude mcp add --transport http askpeer " + mcpUrl;
+        } else if (tab === "cursor") {
+          promptEl.textContent = "{";
+          hint.textContent = "~/.cursor/mcp.json or Orca MCP";
+          codeEl.textContent = '{ "mcpServers": { "askpeer": { "url": "' + mcpUrl + '" } } }';
+        } else if (tab === "codex") {
+          promptEl.textContent = "$";
+          hint.textContent = "Codex Streamable HTTP MCP";
+          codeEl.textContent = "codex mcp add askpeer --url " + mcpUrl;
+        } else if (tab === "http") {
           promptEl.textContent = "›";
-          hint.textContent = "zero-config via /llms.txt";
-          codeEl.textContent = "set up askpeer — " + host + "/llms.txt";
-        } else if (tab === "cli") {
-          promptEl.textContent = "$";
-          hint.textContent = "MIT CLI · Node 22+";
-          codeEl.textContent = "npx askpeer@latest init" + flag + " && askpeer sync" + flag;
+          hint.textContent = "Any Streamable HTTP MCP Client";
+          codeEl.textContent = mcpUrl;
         } else {
-          promptEl.textContent = "$";
-          hint.textContent = "POSIX shell installer";
-          codeEl.textContent = "curl -fsSL " + host + "/install.sh | sh";
+          promptEl.textContent = "›";
+          hint.textContent = "Paste into any coding agent";
+          codeEl.textContent = "set up askpeer — " + host + "/llms.txt";
         }
         btnHost.textContent = useLive ? "host: local/preview" : "host: askpeer.dev";
       }
 
-      btnAgent.addEventListener("click", function () { tab = "agent"; renderSetup(); });
-      btnCli.addEventListener("click", function () { tab = "cli"; renderSetup(); });
-      btnSh.addEventListener("click", function () { tab = "sh"; renderSetup(); });
+      tabs.forEach(function (t) {
+        var el = document.getElementById("tab-" + t);
+        if (el) el.addEventListener("click", function () { tab = t; renderSetup(); });
+      });
       btnHost.addEventListener("click", function () { useLive = !useLive; renderSetup(); });
       copyBtn.addEventListener("click", function () {
         if (navigator.clipboard) {

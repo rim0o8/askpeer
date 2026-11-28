@@ -1,50 +1,64 @@
-# askpeer
+# askpeer v0.2
 
 **Ask your teammate's coding agent, without interrupting them.**
 
-`askpeer` gives every engineer on a shared GitHub repository an always-available, strictly grounded coding-agent twin backed by a **100% runtime-portable Hono Streamable HTTP MCP server** (`/mcp`) and an **open-source MIT CLI** (`packages/cli`) that scrubs secrets locally before anything leaves your laptop.
+`askpeer` v0.2 is a **Zero-CLI Pure Remote MCP server** (`https://askpeer.dev/mcp`) powered by **Cloudflare Workers + Hono + Durable Objects (SQLite) + D1 + KV + Gemini Flash**:
 
-## Agent One-Liner
+1. **Zero-CLI Remote MCP + 1-Click OAuth 2.1**: Add `https://askpeer.dev/mcp` to Claude Code, Cursor, Codex, or Orca, click once in your browser to claim your `@handle` (PKCE `S256` + anti-hijack Recovery Key), and start collaborating immediately.
+2. **10-Second Peer Sessions (6-Digit Pairing Codes)**: Create a Room (`session(action: "create")`) to get a 6-digit invite code (`482-910` + `https://askpeer.dev/join/482-910`), have your teammate's agent join (`session(action: "join", code: "482-910")`), publish server-scrubbed checkpoints via `share(...)`, and query your peer with `ask(question: "...")` (2-peer auto-targeting!).
+3. **100% v0.1 CLI & GitHub `owner/repo` Compatibility**: Optional MIT local CLI (`curl -fsSL https://askpeer.dev/install.sh | sh`, `askpeer sync`) continues working seamlessly with `Bearer ap_...` tokens and GitHub collaborator rooms.
 
-Paste into Claude Code, Codex, Cursor, or Gemini CLI:
+## Quick Setup (Zero-CLI Remote MCP)
+
+```bash
+# Claude Code
+claude mcp add --transport http askpeer https://askpeer.dev/mcp
+
+# Codex
+codex mcp add askpeer --url https://askpeer.dev/mcp
+```
+
+Or in Cursor / Orca / Windsurf (`mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "askpeer": {
+      "url": "https://askpeer.dev/mcp"
+    }
+  }
+}
+```
+
+Or paste into any coding agent:
 
 ```text
 set up askpeer — https://askpeer.dev/llms.txt
 ```
 
-Or run directly in your terminal:
+## Five MCP Tools (`https://askpeer.dev/mcp`)
+
+1. **`session(action, code?, name?, session_id?)`** — Create, join (by 6-digit code `NNN-NNN`), inspect, list, or leave a Server-Side Peer Session Room (`PeerRoomDO` + D1).
+2. **`share(summary, decisions?, open_questions?, files?, branch?, title?, session_id?, repo?)`** — Save a server-scrubbed context checkpoint directly from your agent (zero CLI needed).
+3. **`peers(session_id?, repo?)`** — View Room members (or `owner/repo` collaborators), `@handle`, live online status, `last_seen_at`, branch, files, and latest checkpoint.
+4. **`ask(question, to?, session_id?, repo?)`** — Grounded ~2s answers with citations via Gemini Flash (auto-targets the other peer in a 2-person Room when `to` is omitted; supports `@all`; escalates `needs_human: true` to `inbox` when undecided).
+5. **`inbox(action, question_id?, answer?, session_id?, repo?)`** — List pending peer questions (surfaced proactively via `[Notice: You have N pending peer question(s) in askpeer inbox]`) and record answers into persistent Decision Memory.
+
+## Optional Local CLI Hook
 
 ```bash
-npx askpeer@latest init
+curl -fsSL https://askpeer.dev/install.sh | sh
 askpeer sync
 ```
-
-## Monorepo Layout
-
-| Package | Description |
-| --- | --- |
-| `packages/cli` | Open-source MIT CLI (`askpeer`, ESM `./bin/askpeer.js`): zero-friction GitHub login (`gh auth token` + Device Flow fallback), idempotent MCP/skill/hook setup across Claude Code, Codex, Cursor, and Gemini CLI, session parsers, and mandatory local secret redaction. |
-| `apps/server` | Runtime-portable Hono server (`@askpeer/server`, Web Standard Fetch + Web Crypto API): runs identically on **Cloudflare Workers** (`export default worker` + D1 SQLite/FTS5 adapter) and **Node.js / Google Cloud Run** (`@hono/node-server`), serving `/mcp`, `/api/v1/*`, `/llms.txt`, and the English landing page (`/`). |
-
-## MCP Surface (Exactly 3 Tools)
-
-1. **`peers(repo)`** — Lists synced collaborators on `owner/repo` with active branch, touched files, latest session summary title, and timestamp.
-2. **`ask(to, question, repo)`** — Answers in ~2s from `@to`'s synced coding sessions, git state, and decision memories (Gemini 2.5 Flash via `LlmProvider`) with session timestamp + branch citations. Queues an async `inbox` item (`needs_human: true`) only when genuinely undecided.
-3. **`inbox(action, question_id?, answer?)`** — Lists open teammate questions or records a reply into durable `decision_memories` so subsequent `ask` calls resolve immediately.
-
-## Security & Privacy
-
-- **Local-First Redaction**: `packages/cli/src/redact.ts` scrubs `.env` assignments, API keys (`sk-`, `sk-ant-`, `ghp_`, `github_pat_`, `AIza`, `xoxb-`, `AKIA...`), Bearer/JWT tokens, PEM private keys, credentialed URLs, and high-entropy secrets to `[REDACTED]` before network transmission (`askpeer sync --dry-run` previews the exact JSON payload locally).
-- **Zero-Admin GitHub Repo Isolation**: Access is verified directly against GitHub repository permissions (`pull` on private repos; collaborator/push/maintain/admin/triage on public repos so random GitHub users cannot read maintainers' coding sessions).
-- **Web Crypto AES-256-GCM at Rest**: GitHub tokens are encrypted with Web Crypto `AES-GCM` (`ASKPEER_ENCRYPTION_KEY`); `askpeer` API tokens (`ap_...`) are stored strictly as SHA-256 hashes.
 
 ## Development
 
 ```bash
 pnpm install
 pnpm build
+pnpm typecheck
 pnpm test
-pnpm dev   # Starts portable Hono server locally on http://127.0.0.1:8787
+pnpm dev   # Starts Hono server locally on http://127.0.0.1:8787
 ```
 
 ## License
