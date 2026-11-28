@@ -209,6 +209,7 @@ export function renderLandingHtml(opts: {
     }
     .sound-pill-btn {
       display: inline-flex; align-items: center; gap: 6px;
+      flex-shrink: 0; white-space: nowrap;
       padding: 4px 10px; border-radius: 999px;
       border: 1px solid rgba(255, 255, 255, 0.14);
       background: rgba(255, 255, 255, 0.04);
@@ -345,6 +346,7 @@ export function renderLandingHtml(opts: {
     }
     @media (max-width: 640px) {
       .video-bar { padding: 8px 12px; flex-wrap: nowrap; }
+      .video-bar .win-dots { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .video-meta-res { display: none; }
       .video-status-pill { display: none; }
       .video-hud { padding: 18px 10px 8px; gap: 7px; }
