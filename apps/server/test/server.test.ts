@@ -325,7 +325,7 @@ describe("portable Hono server (@askpeer/server)", () => {
     expect(strangerJson.result.isError).toBe(true);
     expect(strangerJson.result.content[0]?.text).toContain("Access denied");
 
-    // 6. MCP tools/list -> EXACTLY 3 tools
+    // 6. MCP tools/list -> 5 tools in v0.2 (session, share, peers, ask, inbox)
     const listRes = await app.request("http://127.0.0.1:8787/mcp", {
       method: "POST",
       headers: {
@@ -338,6 +338,8 @@ describe("portable Hono server (@askpeer/server)", () => {
       result: { tools: Array<{ name: string }> };
     };
     expect(listJson.result.tools.map((t) => t.name)).toEqual([
+      "session",
+      "share",
       "peers",
       "ask",
       "inbox",
@@ -931,9 +933,11 @@ describe("portable Hono server (@askpeer/server)", () => {
     expect(bundleCode).not.toContain('require("');
 
     const mod = (await import(bundlePath)) as {
+      PeerRoomDO?: unknown;
       default?: { fetch?: (req: Request, env?: unknown) => Promise<Response> };
     };
     expect(typeof mod.default?.fetch).toBe("function");
+    expect(typeof mod.PeerRoomDO).toBe("function");
 
     const healthRes = await mod.default!.fetch!(
       new Request("https://askpeer.dev/healthz"),

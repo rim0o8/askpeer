@@ -1,6 +1,6 @@
 {
   "name": "@askpeer/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Runtime-portable Hono server for askpeer (Cloudflare Workers + Node.js / Cloud Run)",
   "license": "MIT",

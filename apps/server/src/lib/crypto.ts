@@ -52,6 +52,100 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
   return out;
 }
 
+export function base64UrlToBytes(b64url: string): Uint8Array {
+  const clean = b64url.replace(/=+$/, "");
+  const out: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (let i = 0; i < clean.length; i++) {
+    const idx = BASE64URL_ALPHABET.indexOf(clean[i]!);
+    if (idx < 0) {
+      throw new Error("Invalid base64url character.");
+    }
+    buffer = (buffer << 6) | idx;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((buffer >> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(out);
+}
+
+export function encodeUtf8Base64Url(text: string): string {
+  return bytesToBase64Url(encoder.encode(text));
+}
+
+export function decodeUtf8Base64Url(b64url: string): string {
+  return decoder.decode(base64UrlToBytes(b64url));
+}
+
+export function constantTimeEqualStrings(a: string, b: string): boolean {
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  if (aBytes.length !== bBytes.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i]! ^ bBytes[i]!;
+  }
+  return diff === 0;
+}
+
+async function importHmacKey(secret: string): Promise<CryptoKey> {
+  const keyBytes = encoder.encode(`askpeer-hmac-v2:${secret}`);
+  return globalThis.crypto.subtle.importKey(
+    "raw",
+    keyBytes as BufferSource,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+export async function signHmacSha256(
+  message: string,
+  secret: string,
+): Promise<string> {
+  const key = await importHmacKey(secret);
+  const sig = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(message) as BufferSource,
+  );
+  return bytesToBase64Url(new Uint8Array(sig));
+}
+
+export async function verifyHmacSha256(
+  message: string,
+  signatureB64Url: string,
+  secret: string,
+): Promise<boolean> {
+  try {
+    const sigBytes = base64UrlToBytes(signatureB64Url);
+    const key = await importHmacKey(secret);
+    return await globalThis.crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBytes as BufferSource,
+      encoder.encode(message) as BufferSource,
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function computePkceS256Challenge(
+  codeVerifier: string,
+): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest(
+    "SHA-256",
+    encoder.encode(codeVerifier) as BufferSource,
+  );
+  return bytesToBase64Url(new Uint8Array(digest));
+}
+
 async function importAesKey(
   rawSecret?: string,
   requireExplicitKey = false,
@@ -124,10 +218,85 @@ export async function hashApiToken(token: string): Promise<string> {
   return bytesToHex(new Uint8Array(digest));
 }
 
+export function generateRandomHexSecret(byteLength = 32): string {
+  const random = new Uint8Array(byteLength);
+  globalThis.crypto.getRandomValues(random);
+  return bytesToHex(random);
+}
+
 export function mintApiToken(): string {
   const random = new Uint8Array(24);
   globalThis.crypto.getRandomValues(random);
   return `ap_${bytesToBase64Url(random)}`;
+}
+
+export function mintRecoveryKey(): string {
+  const random = new Uint8Array(20);
+  globalThis.crypto.getRandomValues(random);
+  return `ap_rec_${bytesToBase64Url(random)}`;
+}
+
+export function mintOAuthCode(): string {
+  const random = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(random);
+  return `apc_${bytesToBase64Url(random)}`;
+}
+
+export function mintOAuthAccessToken(): string {
+  const random = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(random);
+  return `apo_at_${bytesToBase64Url(random)}`;
+}
+
+export function mintOAuthRefreshToken(): string {
+  const random = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(random);
+  return `apo_rt_${bytesToBase64Url(random)}`;
+}
+
+export function mintOAuthClientSecret(): string {
+  const random = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(random);
+  return `aps_${bytesToBase64Url(random)}`;
+}
+
+export function mintMcpSessionId(): string {
+  const random = new Uint8Array(18);
+  globalThis.crypto.getRandomValues(random);
+  return `mcp_${bytesToBase64Url(random)}`;
+}
+
+export function mintPairingCode(): string {
+  const arr = new Uint32Array(1);
+  // Rejection-sample < 4_294_000_000 (divisible by 900_000) to avoid modulo bias
+  let val = 0;
+  do {
+    globalThis.crypto.getRandomValues(arr);
+    val = arr[0]!;
+  } while (val >= 4_294_000_000);
+  const sixDigits = 100_000 + (val % 900_000);
+  const str = String(sixDigits).padStart(6, "0");
+  return `${str.slice(0, 3)}-${str.slice(3)}`;
+}
+
+export function normalizePairingCode(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[\s\-_.]+/g, "")
+    .toUpperCase();
+  if (/^[A-Z0-9]{6}$/.test(cleaned)) {
+    return `${cleaned.slice(0, 3)}-${cleaned.slice(3)}`;
+  }
+  return cleaned;
+}
+
+export function randomNegativeUserIdNumber(): number {
+  const arr = new Uint32Array(2);
+  globalThis.crypto.getRandomValues(arr);
+  // Safe negative integer in [-9_000_000_000_000, -1_000_000]
+  const hi = (arr[0]! & 0x1fffff) * 0x100000000;
+  const lo = arr[1]!;
+  return -(1_000_000 + ((hi + lo) % 8_000_000_000_000));
 }
 
 export function randomId(prefix: string): string {

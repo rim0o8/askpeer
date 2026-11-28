@@ -27,6 +27,7 @@ export interface KvNamespaceLike {
     value: string,
     options?: { expirationTtl?: number },
   ): Promise<unknown>;
+  delete?(key: string): Promise<unknown>;
 }
 
 export const DEFAULT_CANONICAL_BASE_URL = "https://askpeer.dev";
@@ -35,7 +36,7 @@ function githubHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
     Accept: "application/vnd.github+json",
-    "User-Agent": "askpeer/0.1.0",
+    "User-Agent": "askpeer/0.2.0",
     "X-GitHub-Api-Version": "2022-11-28",
   };
 }
@@ -112,6 +113,8 @@ export async function authenticateRequest(
   const rawToken = match[1].trim();
   if (!rawToken) return null;
   const tokenHash = await hashApiToken(rawToken);
+  const oauthUser = await storage.getUserByAccessTokenHash(tokenHash);
+  if (oauthUser) return oauthUser;
   return storage.getUserByTokenHash(tokenHash);
 }
 
@@ -143,6 +146,9 @@ export async function verifyRepoAccess(opts: {
   requireExplicitKey?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<boolean> {
+  if (!opts.user.encryptedGithubToken) {
+    return false;
+  }
   const { owner, name, normalized } = validateRepoSlug(opts.repo);
   const doFetch = resolveSafeFetch(opts.fetchImpl);
   const kvKey = `gh_access:${opts.user.id}:${normalized}`;
@@ -242,14 +248,10 @@ export async function verifyRepoAccess(opts: {
   return allowed;
 }
 
-export function resolveRequestOrigin(
+export function resolveDynamicOrigin(
   request: Request,
-  configuredBaseUrl?: string,
+  fallbackBaseUrl?: string,
 ): string {
-  const trimmed = configuredBaseUrl?.trim();
-  if (trimmed) {
-    return trimmed.replace(/\/+$/, "");
-  }
   const forwardedProto = request.headers
     .get("x-forwarded-proto")
     ?.split(",")[0]
@@ -258,17 +260,43 @@ export function resolveRequestOrigin(
     request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
     request.headers.get("host")?.trim();
   if (forwardedHost) {
+    let urlProto = "";
+    try {
+      urlProto = new URL(request.url).protocol.replace(/:$/, "");
+    } catch {
+      urlProto = "";
+    }
     const proto =
       forwardedProto ||
+      urlProto ||
       (forwardedHost.startsWith("localhost") ||
-      forwardedHost.startsWith("127.0.0.1")
+      forwardedHost.startsWith("127.0.0.1") ||
+      forwardedHost.startsWith("[::1]")
         ? "http"
         : "https");
     return `${proto}://${forwardedHost}`.replace(/\/+$/, "");
   }
   try {
-    return new URL(request.url).origin.replace(/\/+$/, "");
+    const parsed = new URL(request.url);
+    if (parsed.origin && parsed.origin !== "null") {
+      return parsed.origin.replace(/\/+$/, "");
+    }
   } catch {
-    return DEFAULT_CANONICAL_BASE_URL;
+    // ignore
   }
+  return (fallbackBaseUrl?.trim() || DEFAULT_CANONICAL_BASE_URL).replace(
+    /\/+$/,
+    "",
+  );
+}
+
+export function resolveRequestOrigin(
+  request: Request,
+  configuredBaseUrl?: string,
+): string {
+  const trimmed = configuredBaseUrl?.trim();
+  if (trimmed) {
+    return trimmed.replace(/\/+$/, "");
+  }
+  return resolveDynamicOrigin(request);
 }

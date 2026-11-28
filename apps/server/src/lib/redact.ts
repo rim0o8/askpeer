@@ -150,7 +150,7 @@ export function redactServerText(input: string): string {
 
   const knownTokenPatterns: RegExp[] = [
     /\bsk-ant-[A-Za-z0-9_-]{10,}\b/g,
-    /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}\b/g,
+    /\bsk-(?:proj-|svcacct-|live-|test-)?[A-Za-z0-9_-]{14,}\b/g,
     /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g,
     /\bwhsec_[A-Za-z0-9_-]{12,}\b/g,
     /\bgh[pousr]_[A-Za-z0-9_]{16,}\b/g,
@@ -159,7 +159,8 @@ export function redactServerText(input: string): string {
     /\bya29\.[0-9A-Za-z_-]{20,}\b/g,
     /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g,
     /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
-    /\bap_[A-Za-z0-9_-]{16,}\b/g,
+    /\bap(?:o_(?:at|rt)|_rec|[cs])?_[A-Za-z0-9_-]{14,}\b/g,
+    /\bvc[pak]_[A-Za-z0-9_-]{16,}\b/g,
   ];
   for (const pattern of knownTokenPatterns) {
     text = text.replace(pattern, REDACTED);
@@ -190,6 +191,16 @@ export function redactServerText(input: string): string {
         return full;
       }
       return `${prefix}${key}${eq}${quote}${REDACTED}${quote}${trailing}`;
+    },
+  );
+  // Inline .env assignments inside prose (e.g. "configured DATABASE_SECRET=mySecret123 in prod")
+  text = text.replace(
+    /\b([A-Z][A-Z0-9_]*?(?:SECRET|TOKEN|PASS|PASSWORD|PWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|CREDENTIAL|SESSION_KEY|ENCRYPTION_KEY|WEBHOOK_SECRET)[A-Z0-9_]*)(\s*=\s*)(['"]?)(?!\[REDACTED\])([^\s'"`,;)]+)\3/g,
+    (_full, key: string, eq: string, quote: string, val: string) => {
+      if (SAFE_TRIVIAL_VALUES.test(val) || /^\$\{[A-Z0-9_]+\}$/.test(val)) {
+        return `${key}${eq}${quote}${val}${quote}`;
+      }
+      return `${key}${eq}${quote}${REDACTED}${quote}`;
     },
   );
   text = text.replace(

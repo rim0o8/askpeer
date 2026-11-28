@@ -16,6 +16,20 @@
       "id": "fb23b7c695ce46f3a4a9f0fc02d707e6"
     }
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PEER_ROOM",
+        "class_name": "PeerRoomDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PeerRoomDO"]
+    }
+  ],
   "vars": {
     "ASKPEER_BASE_URL": "https://askpeer.dev",
     "GITHUB_REPO_URL": "https://github.com/rim0o8/askpeer",

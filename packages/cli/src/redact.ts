@@ -179,7 +179,7 @@ export function redactText(input: string): string {
     // Anthropic
     /\bsk-ant-[A-Za-z0-9_-]{10,}\b/g,
     // OpenAI
-    /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}\b/g,
+    /\bsk-(?:proj-|svcacct-|live-|test-)?[A-Za-z0-9_-]{14,}\b/g,
     // Stripe
     /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g,
     /\bwhsec_[A-Za-z0-9_-]{12,}\b/g,
@@ -194,7 +194,7 @@ export function redactText(input: string): string {
     // AWS Access Key IDs
     /\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b/g,
     // askpeer & Vercel tokens
-    /\bap_[A-Za-z0-9_-]{16,}\b/g,
+    /\bap(?:o_(?:at|rt)|_rec|[cs])?_[A-Za-z0-9_-]{14,}\b/g,
     /\bvc[pak]_[A-Za-z0-9_-]{16,}\b/g,
   ];
   for (const pattern of knownTokenPatterns) {
