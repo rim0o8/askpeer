@@ -945,4 +945,37 @@ describe("portable Hono server (@askpeer/server)", () => {
     );
     expect(healthRes.status).toBe(200);
   });
+
+  it("embeds the 16:9 LP demo video with zero-CLS layout, sound toggle, reduced-motion guard, CSP media-src, and static assets", async () => {
+    const app = createAskpeerApp({
+      envOverrides: { ASKPEER_BASE_URL: "https://askpeer.dev" },
+    });
+    const res = await app.request("https://askpeer.dev/");
+    expect(res.status).toBe(200);
+    const csp = res.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("media-src 'self'");
+    expect(csp).toContain("img-src 'self'");
+
+    const html = await res.text();
+    expect(html).toContain('src="/media/askpeer-lp-demo.mp4"');
+    expect(html).toContain('poster="/media/askpeer-lp-demo-poster.webp"');
+    expect(html).toContain("aspect-ratio: 16 / 9");
+    expect(html).toContain("autoplay");
+    expect(html).toContain("muted");
+    expect(html).toContain("loop");
+    expect(html).toContain("playsinline");
+    expect(html).toContain("prefers-reduced-motion: reduce");
+    expect(html).toContain('aria-label="Unmute demo video"');
+
+    const publicDir = path.resolve(__dirname, "../public");
+    expect(fs.existsSync(path.join(publicDir, "media", "askpeer-lp-demo.mp4"))).toBe(true);
+    expect(fs.existsSync(path.join(publicDir, "media", "askpeer-lp-demo-poster.webp"))).toBe(true);
+    expect(fs.existsSync(path.join(publicDir, "_headers"))).toBe(true);
+
+    const wranglerJsonc = fs.readFileSync(
+      path.resolve(__dirname, "../wrangler.jsonc"),
+      "utf8",
+    );
+    expect(wranglerJsonc).toContain('"directory": "./public"');
+  });
 });

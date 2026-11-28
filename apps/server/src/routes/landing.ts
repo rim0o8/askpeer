@@ -34,7 +34,7 @@ export function renderLandingHtml(opts: {
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=optional" rel="stylesheet" />
   <style>
     :root {
       color-scheme: dark;
@@ -100,6 +100,13 @@ export function renderLandingHtml(opts: {
       transition: border-color 0.15s, color 0.15s;
     }
     .nav-pill:hover { border-color: var(--emerald-border); color: #6ee7b7; }
+    @media (max-width: 680px) {
+      .container { padding: 0 18px; }
+      .version-pill { display: none; }
+      .nav { gap: 12px; font-size: 12px; }
+      .nav a[href="#cli"], .nav a[href="#security"] { display: none; }
+      .hero { padding: 44px 0 36px; }
+    }
 
     /* Hero */
     .hero { padding: 72px 0 48px; }
@@ -122,7 +129,7 @@ export function renderLandingHtml(opts: {
 
     /* Setup Command Box */
     .setup-box {
-      margin-top: 28px; max-width: 760px;
+      margin-top: 28px; max-width: 820px;
       border: 1px solid var(--border); border-radius: 14px;
       background: #0e1016; box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55); overflow: hidden;
     }
@@ -170,6 +177,179 @@ export function renderLandingHtml(opts: {
     .trust-checks {
       margin-top: 16px; display: flex; flex-wrap: wrap; gap: 8px 22px;
       font-family: var(--font-mono); font-size: 12px; color: var(--dim);
+    }
+
+    /* Demo Video Showcase */
+    .video-showcase {
+      margin-top: 34px;
+    }
+    .video-frame {
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: var(--panel);
+      overflow: hidden;
+      box-shadow: 0 28px 64px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(52, 211, 153, 0.06);
+      transition: border-color 0.2s ease;
+    }
+    .video-frame:focus-within {
+      border-color: var(--emerald-border);
+    }
+    .video-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 14px;
+      background: var(--panel-header);
+      border-bottom: 1px solid var(--border-soft);
+    }
+    .video-bar-right {
+      display: flex; align-items: center; gap: 10px;
+    }
+    .video-status-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+    }
+    .sound-pill-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.04);
+      font-family: var(--font-mono); font-size: 11px; font-weight: 500; color: #e4e4e7;
+      transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+    .sound-pill-btn:hover {
+      border-color: var(--emerald-border); color: #fff;
+      background: rgba(16, 185, 129, 0.12);
+    }
+    .sound-pill-btn[aria-pressed="true"] {
+      border-color: var(--emerald-border);
+      background: var(--emerald-soft);
+      color: #6ee7b7;
+    }
+    .sound-pill-btn:focus-visible, .hud-btn:focus-visible, .video-scrub:focus-visible {
+      outline: 2px solid var(--emerald);
+      outline-offset: 2px;
+    }
+    .video-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #08090c;
+      overflow: hidden;
+    }
+    .video-el {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+      cursor: pointer;
+    }
+    .video-center-play {
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      width: 64px;
+      height: 64px;
+      border-radius: 999px;
+      border: 1px solid var(--emerald-border);
+      background: rgba(8, 9, 12, 0.78);
+      backdrop-filter: blur(8px);
+      color: #6ee7b7;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      transition: transform 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+      z-index: 2;
+    }
+    .video-center-play:hover {
+      transform: scale(1.06);
+      background: rgba(16, 185, 129, 0.22);
+    }
+    .video-stage:not(.is-paused) .video-center-play {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .video-hud {
+      position: absolute;
+      inset: auto 0 0 0;
+      padding: 26px 14px 12px;
+      background: linear-gradient(to top, rgba(8, 9, 12, 0.9) 0%, rgba(8, 9, 12, 0.45) 68%, transparent 100%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      z-index: 3;
+      transition: opacity 0.2s ease;
+    }
+    .hud-btn {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 30px;
+      min-width: 30px;
+      padding: 0 7px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(13, 15, 21, 0.76);
+      backdrop-filter: blur(6px);
+      color: #e4e4e7;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+    .hud-btn:hover {
+      border-color: var(--emerald-border);
+      background: rgba(16, 185, 129, 0.16);
+      color: #fff;
+    }
+    .hud-btn[aria-pressed="true"] {
+      border-color: var(--emerald-border);
+      background: var(--emerald-soft);
+      color: #6ee7b7;
+    }
+    .video-scrub {
+      position: relative;
+      flex: 1 1 auto;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      touch-action: none;
+    }
+    .video-scrub-track {
+      position: relative;
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.18);
+      overflow: hidden;
+    }
+    .video-scrub:hover .video-scrub-track { height: 5px; }
+    .video-scrub-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--emerald);
+      transition: width 0.08s linear;
+    }
+    .video-time {
+      flex-shrink: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #d4d4d8;
+      font-variant-numeric: tabular-nums;
+      min-width: 72px;
+      text-align: right;
+    }
+    @media (max-width: 640px) {
+      .video-bar { padding: 8px 12px; flex-wrap: nowrap; }
+      .video-meta-res { display: none; }
+      .video-status-pill { display: none; }
+      .video-hud { padding: 18px 10px 8px; gap: 7px; }
+      .video-time { min-width: 60px; font-size: 10px; }
+      .hud-sound-label { display: none; }
     }
 
     /* 3-Step Pairing Banner */
@@ -328,6 +508,83 @@ export function renderLandingHtml(opts: {
         <span>&#10003; 1-click @handle browser OAuth 2.1</span>
         <span>&#10003; 10-second 6-digit room pairing (482-910)</span>
         <span>&#10003; Server-side secret scrubbing ([REDACTED])</span>
+      </div>
+
+      <div class="video-showcase" id="watch-demo">
+        <div class="video-frame" id="video-player-root" tabindex="0" aria-label="askpeer product demo video player">
+          <div class="video-bar">
+            <div class="win-dots">
+              <span class="win-dot"></span><span class="win-dot"></span><span class="win-dot"></span>
+              <span class="mono" style="margin-left:8px;font-size:12px;color:var(--muted);">askpeer-demo.mp4 &middot; 0:28<span class="video-meta-res"> &middot; 1080p</span></span>
+            </div>
+            <div class="video-bar-right">
+              <span class="video-status-pill" id="video-status-pill"><span class="dot-emerald"></span><span id="video-status-text">Autoplay &middot; Muted</span></span>
+              <button type="button" id="video-mute-top" class="sound-pill-btn" aria-label="Unmute demo video" aria-pressed="false">
+                <svg id="icon-vol-off-top" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                <svg id="icon-vol-on-top" class="hidden" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <span id="video-mute-top-label">Sound on</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="video-stage" id="video-stage">
+            <video
+              id="lp-demo-video"
+              class="video-el"
+              width="1920"
+              height="1080"
+              poster="/media/askpeer-lp-demo-poster.webp"
+              preload="metadata"
+              autoplay
+              muted
+              loop
+              playsinline
+              webkit-playsinline
+              aria-label="askpeer product demo: cited architectural answers from your teammate's coding agent in 1.6 seconds"
+            >
+              <source src="/media/askpeer-lp-demo.mp4" type="video/mp4" />
+            </video>
+
+            <button type="button" id="video-center-play" class="video-center-play" aria-label="Play demo video">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            </button>
+
+            <div class="video-hud" role="group" aria-label="Video playback controls">
+              <button type="button" id="video-play-btn" class="hud-btn" aria-label="Pause demo video">
+                <svg id="icon-pause" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                <svg id="icon-play" class="hidden" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              </button>
+
+              <div
+                id="video-scrub"
+                class="video-scrub"
+                role="slider"
+                tabindex="0"
+                aria-label="Seek demo video"
+                aria-valuemin="0"
+                aria-valuemax="28"
+                aria-valuenow="0"
+                aria-valuetext="0:00 of 0:28"
+              >
+                <div class="video-scrub-track">
+                  <div id="video-progress" class="video-scrub-fill"></div>
+                </div>
+              </div>
+
+              <span id="video-time" class="video-time">0:00 / 0:28</span>
+
+              <button type="button" id="video-mute-btn" class="hud-btn" aria-label="Unmute demo video" aria-pressed="false">
+                <svg id="icon-vol-off-hud" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+                <svg id="icon-vol-on-hud" class="hidden" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+                <span id="video-mute-hud-label" class="hud-sound-label">Sound on</span>
+              </button>
+
+              <button type="button" id="video-fs-btn" class="hud-btn" aria-label="Toggle fullscreen">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="steps-strip">
@@ -675,6 +932,198 @@ export function renderLandingHtml(opts: {
       dGrounded.addEventListener("click", function () { setDemo("grounded"); });
       dInbox.addEventListener("click", function () { setDemo("inbox"); });
       dBefore.addEventListener("click", function () { setDemo("before"); });
+
+      /* LP Demo Video Player (prefers-reduced-motion aware, custom minimal HUD) */
+      var video = document.getElementById("lp-demo-video");
+      var playerRoot = document.getElementById("video-player-root");
+      var stage = document.getElementById("video-stage");
+      var playBtn = document.getElementById("video-play-btn");
+      var centerPlayBtn = document.getElementById("video-center-play");
+      var iconPlay = document.getElementById("icon-play");
+      var iconPause = document.getElementById("icon-pause");
+      var muteTopBtn = document.getElementById("video-mute-top");
+      var muteHudBtn = document.getElementById("video-mute-btn");
+      var muteTopLabel = document.getElementById("video-mute-top-label");
+      var muteHudLabel = document.getElementById("video-mute-hud-label");
+      var volOffTop = document.getElementById("icon-vol-off-top");
+      var volOnTop = document.getElementById("icon-vol-on-top");
+      var volOffHud = document.getElementById("icon-vol-off-hud");
+      var volOnHud = document.getElementById("icon-vol-on-hud");
+      var statusText = document.getElementById("video-status-text");
+      var scrub = document.getElementById("video-scrub");
+      var progressEl = document.getElementById("video-progress");
+      var timeEl = document.getElementById("video-time");
+      var fsBtn = document.getElementById("video-fs-btn");
+
+      if (video && stage) {
+        var reducedMotion =
+          window.matchMedia &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+        function fmtTime(sec) {
+          if (!isFinite(sec) || sec < 0) return "0:00";
+          var total = Math.floor(sec);
+          var m = Math.floor(total / 60);
+          var s = total % 60;
+          return m + ":" + (s < 10 ? "0" : "") + s;
+        }
+
+        function syncPlayState() {
+          var paused = video.paused;
+          stage.classList.toggle("is-paused", paused);
+          if (iconPlay) iconPlay.classList.toggle("hidden", !paused);
+          if (iconPause) iconPause.classList.toggle("hidden", paused);
+          if (playBtn) {
+            playBtn.setAttribute("aria-label", paused ? "Play demo video" : "Pause demo video");
+          }
+          if (statusText) {
+            if (paused) {
+              statusText.textContent = reducedMotion ? "Paused · Reduced motion" : "Paused";
+            } else {
+              statusText.textContent = video.muted ? "Autoplay · Muted" : "Audio on";
+            }
+          }
+        }
+
+        function syncMuteState() {
+          var unmuted = !video.muted;
+          [muteTopBtn, muteHudBtn].forEach(function (btn) {
+            if (!btn) return;
+            btn.setAttribute("aria-pressed", unmuted ? "true" : "false");
+            btn.setAttribute("aria-label", unmuted ? "Mute demo video" : "Unmute demo video");
+          });
+          if (muteTopLabel) muteTopLabel.textContent = unmuted ? "Mute" : "Sound on";
+          if (muteHudLabel) muteHudLabel.textContent = unmuted ? "Mute" : "Sound on";
+          if (volOffTop) volOffTop.classList.toggle("hidden", unmuted);
+          if (volOnTop) volOnTop.classList.toggle("hidden", !unmuted);
+          if (volOffHud) volOffHud.classList.toggle("hidden", unmuted);
+          if (volOnHud) volOnHud.classList.toggle("hidden", !unmuted);
+          syncPlayState();
+        }
+
+        function syncProgress() {
+          var dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 28.1;
+          var cur = isFinite(video.currentTime) ? video.currentTime : 0;
+          var pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+          if (progressEl) progressEl.style.width = pct.toFixed(2) + "%";
+          if (timeEl) timeEl.textContent = fmtTime(cur) + " / " + fmtTime(dur);
+          if (scrub) {
+            scrub.setAttribute("aria-valuemax", String(Math.round(dur)));
+            scrub.setAttribute("aria-valuenow", String(Math.round(cur)));
+            scrub.setAttribute("aria-valuetext", fmtTime(cur) + " of " + fmtTime(dur));
+          }
+        }
+
+        function togglePlay() {
+          if (video.paused) {
+            var p = video.play();
+            if (p && typeof p.catch === "function") p.catch(function () {});
+          } else {
+            video.pause();
+          }
+        }
+
+        function toggleMute() {
+          video.muted = !video.muted;
+          if (!video.muted && video.volume === 0) {
+            video.volume = 1;
+          }
+          if (!video.muted && video.paused) {
+            var p = video.play();
+            if (p && typeof p.catch === "function") p.catch(function () {});
+          }
+          syncMuteState();
+        }
+
+        function seekToClientX(clientX) {
+          if (!scrub) return;
+          var rect = scrub.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          var ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+          var dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 28.1;
+          video.currentTime = ratio * dur;
+          syncProgress();
+        }
+
+        if (reducedMotion) {
+          video.removeAttribute("autoplay");
+          video.pause();
+        } else {
+          var initPlay = video.play();
+          if (initPlay && typeof initPlay.catch === "function") {
+            initPlay.catch(function () { syncPlayState(); });
+          }
+        }
+
+        video.addEventListener("click", togglePlay);
+        if (playBtn) playBtn.addEventListener("click", togglePlay);
+        if (centerPlayBtn) centerPlayBtn.addEventListener("click", togglePlay);
+        if (muteTopBtn) muteTopBtn.addEventListener("click", toggleMute);
+        if (muteHudBtn) muteHudBtn.addEventListener("click", toggleMute);
+
+        if (scrub) {
+          var dragging = false;
+          scrub.addEventListener("pointerdown", function (e) {
+            dragging = true;
+            if (scrub.setPointerCapture) scrub.setPointerCapture(e.pointerId);
+            seekToClientX(e.clientX);
+          });
+          scrub.addEventListener("pointermove", function (e) {
+            if (dragging) seekToClientX(e.clientX);
+          });
+          scrub.addEventListener("pointerup", function () { dragging = false; });
+          scrub.addEventListener("pointercancel", function () { dragging = false; });
+          scrub.addEventListener("keydown", function (e) {
+            var dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 28.1;
+            if (e.key === "ArrowLeft") { e.preventDefault(); video.currentTime = Math.max(0, video.currentTime - 5); syncProgress(); }
+            else if (e.key === "ArrowRight") { e.preventDefault(); video.currentTime = Math.min(dur, video.currentTime + 5); syncProgress(); }
+            else if (e.key === "Home") { e.preventDefault(); video.currentTime = 0; syncProgress(); }
+            else if (e.key === "End") { e.preventDefault(); video.currentTime = dur; syncProgress(); }
+          });
+        }
+
+        if (fsBtn) {
+          fsBtn.addEventListener("click", function () {
+            if (document.fullscreenElement) {
+              document.exitFullscreen().catch(function () {});
+            } else if (stage.requestFullscreen) {
+              stage.requestFullscreen().catch(function () {});
+            } else if (video.webkitEnterFullscreen) {
+              video.webkitEnterFullscreen();
+            }
+          });
+        }
+
+        if (playerRoot) {
+          playerRoot.addEventListener("keydown", function (e) {
+            if (e.target === scrub) return;
+            if (e.key === " " || e.key === "k" || e.key === "K") {
+              e.preventDefault();
+              togglePlay();
+            } else if (e.key === "m" || e.key === "M") {
+              e.preventDefault();
+              toggleMute();
+            } else if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              video.currentTime = Math.max(0, video.currentTime - 5);
+              syncProgress();
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              var dur = isFinite(video.duration) && video.duration > 0 ? video.duration : 28.1;
+              video.currentTime = Math.min(dur, video.currentTime + 5);
+              syncProgress();
+            }
+          });
+        }
+
+        video.addEventListener("play", syncPlayState);
+        video.addEventListener("pause", syncPlayState);
+        video.addEventListener("volumechange", syncMuteState);
+        video.addEventListener("loadedmetadata", syncProgress);
+        video.addEventListener("timeupdate", syncProgress);
+        syncMuteState();
+        syncProgress();
+      }
     })();
   </script>
 </body>
