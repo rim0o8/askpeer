@@ -345,6 +345,7 @@ export function renderLandingHtml(opts: {
       text-align: right;
     }
     @media (max-width: 640px) {
+      .cmd-code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
       .video-bar { padding: 8px 12px; flex-wrap: nowrap; }
       .video-bar .win-dots { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .video-meta-res { display: none; }
@@ -421,7 +422,7 @@ export function renderLandingHtml(opts: {
     .stat-val { margin-top: 4px; font-size: 16px; font-weight: 600; }
 
     /* 5-Tool Grid */
-    .tools-grid { margin-top: 28px; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .tools-grid { margin-top: 28px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 16px; }
     .tool-card { border: 1px solid var(--border); background: var(--panel); border-radius: 13px; padding: 20px; }
     .tool-top { display: flex; align-items: center; justify-content: space-between; font-family: var(--font-mono); font-size: 11px; }
     .tool-tag { border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03); border-radius: 999px; padding: 2px 9px; font-size: 10px; color: #6ee7b7; }
@@ -431,7 +432,7 @@ export function renderLandingHtml(opts: {
 
     /* Security & CLI Grid */
     .sec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
-    @media (max-width: 880px) { .sec-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 880px) { .sec-grid { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; } }
     .sec-list { list-style: none; margin-top: 18px; display: flex; flex-direction: column; gap: 14px; font-size: 13.5px; line-height: 1.58; color: var(--muted); }
     .sec-list li { display: flex; gap: 11px; align-items: flex-start; }
     .sec-list li strong { color: #fff; font-weight: 500; }
