@@ -1207,31 +1207,41 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
           }
         }
 
-        // The refresh adapter also has two dependent writes. Interrupt only
-        // the synthetic successor insert, then observe the state on retry.
-        const db = new D1SqliteStorageAdapter(d1Mock);
-        const member = (await db.listPeerSessionMembers(sessionId))[0]!;
-        const expiry = "2100-01-01T00:00:00.000Z";
-        await db.createOAuthTokenPair({
-          accessTokenHash: "fixture-access-1", refreshTokenHash: "fixture-refresh-1",
-          clientId, userId: member.userId, scope: "mcp:tools", resource: null,
-          accessExpiresAt: expiry, refreshExpiresAt: expiry,
-        });
-        const rotation = {
-          oldRefreshTokenHash: "fixture-refresh-1", newAccessTokenHash: "fixture-access-2",
-          newRefreshTokenHash: "fixture-refresh-2", accessExpiresAt: expiry, refreshExpiresAt: expiry,
-        };
-        sqlite.exec(`CREATE TRIGGER fail_successor BEFORE INSERT ON oauth_tokens
-          WHEN NEW.access_token_hash = 'fixture-access-2'
-          BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END`);
-        await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow(/synthetic insert failure/);
-        sqlite.exec("DROP TRIGGER fail_successor");
-        const retry = await db.rotateOAuthRefreshToken(rotation);
-        const rows = sqlite.prepare(`SELECT revoked FROM oauth_tokens
-          WHERE access_token_hash IN ('fixture-access-1', 'fixture-access-2') ORDER BY access_token_hash`).all();
-        console.log("Interrupted rotation", { retrySucceeded: Boolean(retry), rows });
 
       }
+
+      // The refresh adapter also has two dependent writes. Interrupt only
+      // the synthetic successor insert, then observe the state on retry.
+      const db = new D1SqliteStorageAdapter(d1Mock);
+      const member = (await db.listPeerSessionMembers(sessionId))[0]!;
+      const expiry = "2100-01-01T00:00:00.000Z";
+      await db.createOAuthTokenPair({
+        accessTokenHash: "fixture-access-1", refreshTokenHash: "fixture-refresh-1",
+        clientId, userId: member.userId, scope: "mcp:tools", resource: null,
+        accessExpiresAt: expiry, refreshExpiresAt: expiry,
+      });
+      const rotation = {
+        oldRefreshTokenHash: "fixture-refresh-1", newAccessTokenHash: "fixture-access-2",
+        newRefreshTokenHash: "fixture-refresh-2", accessExpiresAt: expiry, refreshExpiresAt: expiry,
+      };
+      // Reject the new key regardless of whether replacement inserts or updates.
+      for (const event of ["INSERT", "UPDATE"]) {
+        sqlite.exec(`CREATE TRIGGER fail_successor_${event} BEFORE ${event} ON oauth_tokens
+          WHEN NEW.access_token_hash = 'fixture-access-2'
+          BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`);
+      }
+      await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow(/synthetic write failure/);
+      expect(sqlite.prepare("SELECT revoked FROM oauth_tokens WHERE access_token_hash = ?").get("fixture-access-1")).toEqual({ revoked: 0 });
+      expect(sqlite.prepare("SELECT revoked FROM oauth_tokens WHERE access_token_hash = ?").get("fixture-access-2")).toBeUndefined();
+      for (const event of ["INSERT", "UPDATE"]) sqlite.exec(`DROP TRIGGER fail_successor_${event}`);
+      expect(await db.rotateOAuthRefreshToken({ ...rotation, clientId: "another-fixture-client" })).toBeNull();
+      const competing = { ...rotation, newAccessTokenHash: "fixture-access-3", newRefreshTokenHash: "fixture-refresh-3" };
+      const winners = (await Promise.all([db.rotateOAuthRefreshToken(rotation), db.rotateOAuthRefreshToken(competing)])).filter(Boolean);
+      expect(winners).toHaveLength(1);
+      expect(winners[0]?.userId).toBe(member.userId);
+      expect(await db.getUserByAccessTokenHash("fixture-access-1")).toBeNull();
+      expect((await db.getUserByAccessTokenHash(winners[0]!.accessTokenHash))?.id).toBe(member.userId);
+      expect(await db.rotateOAuthRefreshToken(rotation)).toBeNull();
 
       // 11. Session list + leave + PeerRoomDO destroy when empty + DELETE /mcp session termination
       const listSessions = await mcpToolCall(alice, "session", {

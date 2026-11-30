@@ -681,6 +681,7 @@ export async function handleTokenEndpoint(optsIn: {
     ).toISOString();
 
     const rotated = await optsIn.storage.rotateOAuthRefreshToken({
+      clientId: clientId || undefined,
       oldRefreshTokenHash,
       newAccessTokenHash,
       newRefreshTokenHash,

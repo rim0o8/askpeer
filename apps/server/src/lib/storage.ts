@@ -251,6 +251,7 @@ export interface StorageAdapter {
   }): Promise<void>;
   getUserByAccessTokenHash(accessTokenHash: string): Promise<UserRecord | null>;
   rotateOAuthRefreshToken(input: {
+    clientId?: string;
     oldRefreshTokenHash: string;
     newAccessTokenHash: string;
     newRefreshTokenHash: string;
@@ -687,6 +688,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
   }
 
   async rotateOAuthRefreshToken(input: {
+    clientId?: string;
     oldRefreshTokenHash: string;
     newAccessTokenHash: string;
     newRefreshTokenHash: string;
@@ -700,7 +702,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
         break;
       }
     }
-    if (!found || found.revoked) return null;
+    if (!found || found.revoked || (input.clientId && input.clientId !== found.clientId)) return null;
     if (
       found.refreshExpiresAt &&
       new Date(found.refreshExpiresAt).getTime() <= Date.now()
@@ -1734,6 +1736,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
   }
 
   async rotateOAuthRefreshToken(input: {
+    clientId?: string;
     oldRefreshTokenHash: string;
     newAccessTokenHash: string;
     newRefreshTokenHash: string;
@@ -1744,12 +1747,16 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
     const row = await this.db
       .prepare(
         `UPDATE oauth_tokens
-         SET revoked = 1
+         SET access_token_hash = ?, refresh_token_hash = ?, access_expires_at = ?,
+             refresh_expires_at = ?, created_at = ?, last_used_at = ?
          WHERE refresh_token_hash = ? AND revoked = 0
            AND (refresh_expires_at IS NULL OR refresh_expires_at > ?)
+           AND (? IS NULL OR client_id = ?)
          RETURNING *`,
       )
-      .bind(input.oldRefreshTokenHash, now)
+      .bind(input.newAccessTokenHash, input.newRefreshTokenHash, input.accessExpiresAt,
+        input.refreshExpiresAt, now, now, input.oldRefreshTokenHash, now,
+        input.clientId ?? null, input.clientId ?? null)
       .first<Record<string, unknown>>();
     if (!row) return null;
 
@@ -1757,17 +1764,6 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
     const userId = String(row.user_id);
     const scope = String(row.scope || "mcp:tools");
     const resource = row.resource ? String(row.resource) : null;
-
-    await this.createOAuthTokenPair({
-      accessTokenHash: input.newAccessTokenHash,
-      refreshTokenHash: input.newRefreshTokenHash,
-      clientId,
-      userId,
-      scope,
-      resource,
-      accessExpiresAt: input.accessExpiresAt,
-      refreshExpiresAt: input.refreshExpiresAt,
-    });
 
     return {
       accessTokenHash: input.newAccessTokenHash,
