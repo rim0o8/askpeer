@@ -9,6 +9,10 @@ function definition(name: string, candidates: string[]): string {
   return `EXISTS (SELECT 1 FROM sqlite_master WHERE name=${quote(name)} AND sql IN (${candidates.map(quote).join(",")}))`;
 }
 
+export const familyIndexCheck = definition("idx_oauth_tokens_family_live", [
+  "CREATE INDEX idx_oauth_tokens_family_live ON oauth_tokens(family_id) WHERE revoked = 0",
+]);
+
 // SQLite removes IF NOT EXISTS when saving CREATE statements in sqlite_master.
 function stored(sql: string): string {
   return sql.trim().replace(" IF NOT EXISTS", "").replace(/;$/, "");
@@ -40,7 +44,7 @@ export function ledgerSeedSql(): string {
   const familyChecks = [
     "EXISTS (SELECT 1 FROM pragma_table_info('oauth_tokens') WHERE name='family_id' AND type='TEXT' AND \"notnull\"=0 AND dflt_value IS NULL)",
     definition("oauth_refresh_predecessor", [expectedTrigger]),
-    definition("idx_oauth_tokens_family_live", ["CREATE INDEX idx_oauth_tokens_family_live ON oauth_tokens(family_id) WHERE revoked = 0"]),
+    familyIndexCheck,
   ];
   return `CREATE TABLE IF NOT EXISTS d1_migrations (
     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL
