@@ -344,8 +344,12 @@ export function renderLandingHtml(opts: {
       min-width: 72px;
       text-align: right;
     }
+    @media (max-width: 420px) {
+      .setup-body { flex-direction: column; align-items: stretch; }
+      .copy-btn { align-self: flex-end; }
+    }
     @media (max-width: 640px) {
-      .cmd-code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+      .cmd-code { white-space: normal; word-break: keep-all; min-width: 0; }
       .video-bar { padding: 8px 12px; flex-wrap: nowrap; }
       .video-bar .win-dots { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .video-meta-res { display: none; }
@@ -432,7 +436,7 @@ export function renderLandingHtml(opts: {
 
     /* Security & CLI Grid */
     .sec-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
-    @media (max-width: 880px) { .sec-grid { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; } }
+    @media (max-width: 880px) { .sec-grid { grid-template-columns: minmax(0, 1fr); } }
     .sec-list { list-style: none; margin-top: 18px; display: flex; flex-direction: column; gap: 14px; font-size: 13.5px; line-height: 1.58; color: var(--muted); }
     .sec-list li { display: flex; gap: 11px; align-items: flex-start; }
     .sec-list li strong { color: #fff; font-weight: 500; }
@@ -798,7 +802,7 @@ export function renderLandingHtml(opts: {
           <ul class="sec-list">
             <li>
               <span class="dot-emerald" style="margin-top:7px;flex-shrink:0;"></span>
-              <div><strong>Server-side secret scrubber on <code>share</code> &amp; <code>inbox</code>:</strong> <code>.env</code> pairs, OpenAI/Anthropic/Google/AWS/GitHub/Slack/Stripe keys, Bearer/<code>ap_...</code> tokens, JWTs, PEM keys, credentialed URLs, and high-entropy secrets are masked as <span class="redact-tag">[REDACTED]</span> before hitting D1 or PeerRoomDO.</div>
+              <div><strong>Server-side secret scrubber on <code>share</code> &amp; <code>inbox</code>:</strong> <code>.env</code> pairs, OpenAI/<wbr>Anthropic/<wbr>Google/<wbr>AWS/<wbr>GitHub/<wbr>Slack/<wbr>Stripe keys, Bearer/<code>ap_...</code> tokens, JWTs, PEM keys, credentialed URLs, and high-entropy secrets are masked as <span class="redact-tag">[REDACTED]</span> before hitting D1 or PeerRoomDO.</div>
             </li>
             <li>
               <span class="dot-emerald" style="margin-top:7px;flex-shrink:0;"></span>
@@ -821,7 +825,7 @@ export function renderLandingHtml(opts: {
               Want automatic background syncing of local Claude Code / Codex / Cursor JSONL transcripts and <code>owner/repo</code> GitHub collaborator rooms? Install the optional MIT CLI:
             </div>
             <div class="term-block" style="color:#e4e4e7;">
-              <div style="color:#6ee7b7;">$ curl -fsSL ${canonical}/install.sh | sh</div>
+              <div style="color:#6ee7b7;">$ curl -fsSL ${canonical}<wbr>/install.sh | sh</div>
               <div style="color:var(--muted);margin-top:6px;">$ npx askpeer@latest init &amp;&amp; askpeer sync</div>
             </div>
             <div style="margin-top:12px;color:var(--dim);font-size:11.5px;">
