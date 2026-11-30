@@ -21,6 +21,8 @@ ASKPEER_PROFILE_STORAGE=1 pnpm --filter @askpeer/server exec vitest run \
 
 The room checkpoint write group drops from four D1 requests to one. The full share drops from 17 binding calls to 14. Under an illustrative 10 ms per sequential call with equal D1 and DO RTT, the modeled transport component goes from 170 to 140 ms (1.21×). With a 10 ms timer injected at each binding boundary, five paired local measurements after one warmup per mode gave 203 ms (203–208) sequential and 167 ms (167–172) batched, a 1.22× median improvement. Pair order alternates. Real transport latency, model inference, and the replica topology are unmeasured. Stateless lightweight pages require a different performance model.
 
+The refresh-token result below was recorded before atomic replacement. Current D1 rotation updates the hash pair in one guarded statement. A forced write failure now leaves the original pair valid, and concurrent retries yield one successor. Rotation reuses the active row. Previously revoked rows are left intact.
+
 ## Fault model
 
 A SQLite trigger interrupts the final room-update statement. Before batching, both the checkpoint and its search row survived a failed share. A D1 batch rolls back both rows and earlier membership updates when any statement fails. The fallback for existing adapters implementing only prepare retains sequential writes. Cloudflare documents the batch transaction and rollback contract in its [D1 bindings reference](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch).
