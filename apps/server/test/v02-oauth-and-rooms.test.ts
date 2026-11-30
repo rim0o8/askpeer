@@ -19,9 +19,10 @@ import {
   type SqlStorageLike,
 } from "../src/lib/peer-room-do.js";
 import { redactServerText } from "../src/lib/redact.js";
-import type {
-  D1DatabaseLike,
-  D1PreparedStatementLike,
+import {
+  D1SqliteStorageAdapter,
+  type D1DatabaseLike,
+  type D1PreparedStatementLike,
 } from "../src/lib/storage.js";
 
 const joinParts = (sep: string, ...parts: string[]) => parts.join(sep);
@@ -1153,6 +1154,31 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
             console.log("Projection", { phase, attempt, error: response.isError, primary: primary?.n, projected: projection.length });
           }
         }
+
+        // The refresh adapter also has two dependent writes. Interrupt only
+        // the synthetic successor insert, then observe the state on retry.
+        const db = new D1SqliteStorageAdapter(d1Mock);
+        const member = (await db.listPeerSessionMembers(sessionId))[0]!;
+        const expiry = "2100-01-01T00:00:00.000Z";
+        await db.createOAuthTokenPair({
+          accessTokenHash: "fixture-access-1", refreshTokenHash: "fixture-refresh-1",
+          clientId, userId: member.userId, scope: "mcp:tools", resource: null,
+          accessExpiresAt: expiry, refreshExpiresAt: expiry,
+        });
+        const rotation = {
+          oldRefreshTokenHash: "fixture-refresh-1", newAccessTokenHash: "fixture-access-2",
+          newRefreshTokenHash: "fixture-refresh-2", accessExpiresAt: expiry, refreshExpiresAt: expiry,
+        };
+        sqlite.exec(`CREATE TRIGGER fail_successor BEFORE INSERT ON oauth_tokens
+          WHEN NEW.access_token_hash = 'fixture-access-2'
+          BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END`);
+        await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow(/synthetic insert failure/);
+        sqlite.exec("DROP TRIGGER fail_successor");
+        const retry = await db.rotateOAuthRefreshToken(rotation);
+        const rows = sqlite.prepare(`SELECT revoked FROM oauth_tokens
+          WHERE access_token_hash IN ('fixture-access-1', 'fixture-access-2') ORDER BY access_token_hash`).all();
+        console.log("Interrupted rotation", { retrySucceeded: Boolean(retry), rows });
+
       }
 
       // 11. Session list + leave + PeerRoomDO destroy when empty + DELETE /mcp session termination
