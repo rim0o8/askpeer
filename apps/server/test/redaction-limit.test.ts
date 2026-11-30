@@ -98,3 +98,20 @@ it("scrubs a near-budget share within a bounded local CPU allowance", async () =
   expect(response?.result).toMatchObject({ structuredContent: { ok: true } });
   expect(cpu.user + cpu.system).toBeLessThan(500_000);
 });
+
+it("enforces the aggregate budget at the authenticated HTTP batch entry point", async () => {
+  const { InMemoryStorageAdapter } = await import("../src/lib/storage.js");
+  const { hashApiToken } = await import("../src/lib/crypto.js");
+  const storage = new InMemoryStorageAdapter();
+  const caller = await storage.upsertUser({ githubId: 1, githubLogin: "fixture", displayName: null, avatarUrl: null, encryptedGithubToken: "" });
+  const token = "ap_batch_fixture";
+  await storage.createApiToken(await hashApiToken(token), caller.id);
+  const app = createAskpeerApp({ storage });
+  const batch = Array.from({ length: 5 }, (_, id) => ({ jsonrpc: "2.0", id, method: "ping", params: { summary: "x".repeat(65536) } }));
+  const request = (items: typeof batch) => app.request("http://localhost/mcp", { method: "POST",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(items) });
+  expect((await request(batch.slice(0, 2))).status).toBe(200);
+  const response = await request(batch);
+  expect(response.status).toBe(413);
+  expect(await response.text()).toContain("262144");
+});

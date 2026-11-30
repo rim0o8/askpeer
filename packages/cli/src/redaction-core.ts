@@ -173,8 +173,11 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
   else if (segments.length) segments.push(text.slice(copied));
   if (segments.length) text = segments.join("");
   text = text.replace(
-    /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)(?:[^:@/\s'"]+:[^@/\s'"]+|:[A-Za-z0-9._~%!$&'()*+,;=-]+)@/g,
-    `$1${REDACTED}@`,
+    /(?<![a-zA-Z0-9+.-])([a-zA-Z0-9+.-]+)(:\/\/)(?:[^:@/\s'"]+:[^@/\s'"]+|:[A-Za-z0-9._~%!$&'()*+,;=-]+)@/g,
+    (full, run: string, separator: string, offset: number) => {
+      const validStart = (/^[a-z]/i.test(run) && text[offset - 1] !== "_") || /[.+-][a-z]/i.test(run);
+      return validStart ? run + separator + REDACTED + "@" : full;
+    },
   );
   text = text.replace(
     /([?&](?:api_key|apikey|access_token|refresh_token|auth_token|token|secret|password|client_secret|sig|signature)=)([^&\s'"]+)/gi,
@@ -184,10 +187,20 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
     /\b(Bearer|Basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/gi,
     `$1 ${REDACTED}`,
   );
-  text = text.replace(
-    /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-    REDACTED,
-  );
+  // Visit each dotted header run once, including JWTs introduced by a dash.
+  const headers = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?=\.)/g;
+  const suffix = /\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/y;
+  const jwtParts: string[] = [];
+  let jwtEnd = 0;
+  for (let run; (run = headers.exec(text));) {
+    const start = run[0].search(/\beyJ(?=[A-Za-z0-9_-]{8})/);
+    if (start < 0) continue;
+    suffix.lastIndex = headers.lastIndex;
+    if (!suffix.test(text)) continue;
+    jwtParts.push(text.slice(jwtEnd, run.index + start), REDACTED);
+    jwtEnd = headers.lastIndex = suffix.lastIndex;
+  }
+  if (jwtParts.length) text = jwtParts.join("") + text.slice(jwtEnd);
 
   const knownTokenPatterns: RegExp[] = [
     /\bsk-ant-[A-Za-z0-9_-]{10,}\b/g,
@@ -213,7 +226,7 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
   );
   text = redactQuotedAssignments(text);
   text = text.replace(
-    /^([ \t]*(?:export[ \t]+)?)([A-Z][A-Z0-9_]+)([ \t]*=[ \t]*)([^\r\n#]*)(#.*)?$/gm,
+    /^([^\S\r\n\u2028\u2029]*(?:export\s+)?)([A-Z][A-Z0-9_]+)(\s*=\s*)([^\r\n#]*)(#.*)?$/gm,
     (full, prefix: string, key: string, eq: string, value: string, comment = "") => {
       const trimmed = value.trimEnd();
       const trailing = value.slice(trimmed.length) + comment;
