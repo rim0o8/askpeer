@@ -1273,6 +1273,7 @@ export interface D1PreparedStatementLike {
 }
 
 export interface D1DatabaseLike {
+  batch?(statements: D1PreparedStatementLike[]): Promise<unknown>;
   prepare(query: string): D1PreparedStatementLike;
 }
 
@@ -2073,7 +2074,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
     const sessionId = input.sessionId ?? null;
     const repo = input.repo ? normalizeRepoSlug(input.repo) : null;
 
-    await this.db
+    const checkpoint = this.db
       .prepare(
         `INSERT INTO peer_checkpoints (
            id, session_id, repo, user_id, title, summary,
@@ -2094,10 +2095,9 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
         input.branch,
         now,
         now,
-      )
-      .run();
+      );
 
-    await this.db
+    const searchEntry = this.db
       .prepare(
         `INSERT INTO peer_checkpoints_fts (
            checkpoint_id, session_id, repo, user_id,
@@ -2114,20 +2114,21 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
         input.decisions.join(" "),
         input.openQuestions.join(" "),
         input.files.join(" "),
-      )
-      .run();
+      );
 
+    const writes = [checkpoint, searchEntry];
     if (sessionId) {
-      await this.db
-        .prepare(
+      writes.push(
+        this.db.prepare(
           `UPDATE peer_session_members SET last_seen_at = ? WHERE session_id = ? AND user_id = ?`,
-        )
-        .bind(now, sessionId, input.userId)
-        .run();
-      await this.db
-        .prepare(`UPDATE peer_sessions SET updated_at = ? WHERE id = ?`)
-        .bind(now, sessionId)
-        .run();
+        ).bind(now, sessionId, input.userId),
+        this.db.prepare(`UPDATE peer_sessions SET updated_at = ? WHERE id = ?`).bind(now, sessionId),
+      );
+    }
+    if (this.db.batch) {
+      await this.db.batch(writes);
+    } else {
+      for (const statement of writes) await statement.run();
     }
 
     const row = await this.db
