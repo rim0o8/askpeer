@@ -162,20 +162,6 @@ it("holds the entropy decision boundaries for synthetic symbol histograms", () =
   }
 });
 
-it("uses the hexadecimal entropy cutoff for long synthetic hex strings", () => {
-  const alphabet = "0123456789abcdef";
-  for (let distinct = 10; distinct <= 16; distinct++) {
-    const digits = alphabet.slice(0, distinct);
-    for (let extra = 0; extra <= distinct; extra++) {
-      const fixture = digits.repeat(5) + digits.slice(0, extra);
-      const n = fixture.length;
-      const entropy = Math.log2(n) -
-        (extra * 6 * Math.log2(6) + (distinct - extra) * 5 * Math.log2(5)) / n;
-      expect(redactText(fixture)).toBe(entropy >= 3.5 ? "[REDACTED]" : fixture);
-    }
-  }
-});
-
 it("covers the input length, class, transition and hex boundaries with synthetic alphabets", () => {
   const alphabet = "gHjKlMnPqRsTuVwXyZaBCDEF";
   const mixed = alphabet.slice(0, 8) + "0" + alphabet.slice(8, 19) + "1234";
@@ -195,4 +181,18 @@ it("covers the input length, class, transition and hex boundaries with synthetic
 
 it("treats AUTH assignments as sensitive even with a trivial fixture value", () => {
   expect(redactText("APP_AUTH = true")).toBe("APP_AUTH = [REDACTED]");
+});
+
+it("uses the hexadecimal entropy cutoff for long synthetic hex strings", () => {
+  const alphabet = "0123456789abcdef";
+  for (let distinct = 10; distinct <= 16; distinct++) {
+    const digits = alphabet.slice(0, distinct);
+    for (let extra = 0; extra <= distinct; extra++) {
+      const fixture = digits.repeat(5) + digits.slice(0, extra);
+      const n = fixture.length;
+      const entropy = Math.log2(n) -
+        (extra * 6 * Math.log2(6) + (distinct - extra) * 5 * Math.log2(5)) / n;
+      expect(redactText(fixture)).toBe(entropy >= 3.5 ? "[REDACTED]" : fixture);
+    }
+  }
 });
