@@ -12,8 +12,10 @@ for (const policy of ["cli", "server"] as const) {
       for (const sep of ["", ".", "-", "+", " ", "/", "_", "--"]) {
         const prefix = left + sep;
         for (const scheme of ["redis", "postgres", "a+b", "a.b-c"]) {
-          const input = prefix + scheme + "://guest:fixture@host";
-          if (legacyUrl.test(input)) expect(redactWithPolicy(input, policy), input).not.toContain("guest:fixture");
+          for (const auth of ["guest:fixture", ":fixture"]) {
+            const input = prefix + scheme + "://" + auth + "@host";
+            if (legacyUrl.test(input)) expect(redactWithPolicy(input, policy), input).not.toContain(auth + "@");
+          }
         }
         const jwt = "eyJdocument00.eyJdocument00.signature";
         const input = prefix + jwt;
