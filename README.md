@@ -64,3 +64,9 @@ pnpm dev   # Starts Hono server locally on http://127.0.0.1:8787
 ## License
 
 MIT — see [LICENSE](./LICENSE).
+
+## Deploying the refresh-family migration
+
+Use `pnpm --filter @askpeer/server deploy` for the Worker. The script applies outstanding tracked D1 migrations from `db/migrations`, checks the column and trigger on the same binding, then runs Wrangler deploy. A migration error (including an inconsistent migration ledger) stops the command. Use `/readyz` to check schema readiness. Rotation also verifies the trigger within its UPDATE. A missing trigger leaves the current token intact.
+
+Refresh replay immediately revokes the family. These public clients have no sender-bound credential that distinguishes a lost-response retry from another holder of the same refresh token. Recover a lost rotation response by authorizing again.
