@@ -1129,7 +1129,7 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       const roomClient = new PeerRoomClient(doHarness.namespace, sessionId);
       for (const phase of ["before", "after"] as const) {
         const title = "Projection interruption " + phase;
-        const share = { title, summary: "fixture", idempotency_key: "checkpoint-" + phase };
+        const share = { title, summary: "fixture" };
         failCheckpoint = phase;
         expect((await mcpToolCall(alice, "share", share)).isError).toBe(true);
         const retry = await mcpToolCall(alice, "share", share);
@@ -1151,13 +1151,16 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       expect((await mcpToolCall(alice, "share", operation)).isError).toBe(true);
       sqlite.exec("DROP TRIGGER stop_portable");
       const firstReplay = await mcpToolCall(alice, "share", { ...operation, summary: "changed" });
-      expect(firstReplay.structured.summary).toBe("original");
-      expect((await mcpToolCall(alice, "share", operation)).structured.checkpoint_id).toBe(firstReplay.structured.checkpoint_id);
+      expect(firstReplay.isError).toBe(true);
+      expect(firstReplay.text).toMatch(/different.*payload/i);
+      const recovered = await mcpToolCall(alice, "share", operation);
+      expect(recovered.structured.summary).toBe("original");
+      expect((await mcpToolCall(alice, "share", operation)).structured.checkpoint_id).toBe(recovered.structured.checkpoint_id);
       for (const table of ["peer_checkpoints", "peer_checkpoints_fts"]) {
         expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE title = ?`).get(operation.title)).toEqual({ n: 1 });
       }
       d1Mock.batch = batchForReplay;
-      expect((await mcpToolCall(bob, "share", operation)).structured.checkpoint_id).not.toBe(firstReplay.structured.checkpoint_id);
+      expect((await mcpToolCall(bob, "share", operation)).structured.checkpoint_id).not.toBe(recovered.structured.checkpoint_id);
 
       if (profiling) {
         const batch = d1Mock.batch;

@@ -11,6 +11,7 @@ import {
 } from "./peer-room-do.js";
 import { redactServerText } from "./redact.js";
 import {
+  canonicalCheckpointPayload,
   normalizeRepoSlug,
   type DecisionMemoryRecord,
   type McpSessionRecord,
@@ -101,7 +102,7 @@ export const MCP_TOOLS_DEFINITION = [
       properties: {
         idempotency_key: {
           type: "string", minLength: 1, maxLength: 128,
-          description: "For a room share, supply a unique operation key and reuse it on retry. The first saved checkpoint wins.",
+          description: "Optional room operation key. Defaults to the scrubbed payload. Reuse with different content is rejected.",
         },
         summary: {
           type: "string",
@@ -974,9 +975,9 @@ export async function handleMcpRpcMessage(
         }
 
         const cp = await ctx.storage.createPeerCheckpoint({
-          id: typeof key === "string"
-            ? "cp_" + await hashApiToken(JSON.stringify([room.id, ctx.caller.id, key]))
-            : undefined,
+          id: "cp_" + await hashApiToken(JSON.stringify(typeof key === "string"
+            ? [room.id, ctx.caller.id, key]
+            : [room.id, ctx.caller.id, "payload", canonicalCheckpointPayload(scrubbed)])),
           sessionId: room.id,
           userId: ctx.caller.id,
           ...scrubbed,

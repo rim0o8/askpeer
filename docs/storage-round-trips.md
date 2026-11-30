@@ -36,4 +36,4 @@ An idempotency key stable across client retries and durable projection replay ar
 
 ### Keyed room shares
 
-The interruption table above describes unkeyed calls. A client can now supply an optional `idempotency_key` of up to 128 characters on a room share. Generate one value per logical checkpoint and keep it across retries and MCP reconnections. The key is scoped to the room and authenticated user. Reusing it returns the original checkpoint content and retries its projection. Fault tests for both lost-request and lost-response delivery end with one primary row, one search row and one projection.
+The interruption table records behavior before replay protection. Current room shares derive an operation ID from the room, authenticated user and canonical scrubbed checkpoint fields. Equivalent stored payloads converge across retries and MCP reconnects. To create two distinct checkpoints with identical content, provide different explicit operation keys of up to 128 characters. Reusing an explicit key with different content returns an error. Lost-request and lost-response tests both end with one primary row, one search row and one projection.

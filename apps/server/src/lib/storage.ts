@@ -382,6 +382,19 @@ export function normalizeRepoSlug(repo: string): string {
   return repo.trim().replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").toLowerCase();
 }
 
+type CheckpointPayload = Pick<PeerCheckpointRecord, "title" | "summary" | "decisions" | "openQuestions" | "files" | "branch">;
+
+export function canonicalCheckpointPayload(cp: CheckpointPayload): string {
+  return JSON.stringify([cp.title, cp.summary, cp.decisions, cp.openQuestions, cp.files, cp.branch]);
+}
+
+function verifyCheckpointReplay(saved: PeerCheckpointRecord, requested: CheckpointPayload): PeerCheckpointRecord {
+  if (canonicalCheckpointPayload(saved) !== canonicalCheckpointPayload(requested)) {
+    throw new Error("Idempotency key already used with a different checkpoint payload.");
+  }
+  return saved;
+}
+
 export class InMemoryStorageAdapter implements StorageAdapter {
   private secrets = new Map<string, string>();
   private users = new Map<string, UserRecord>();
@@ -922,7 +935,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
   }): Promise<PeerCheckpointRecord> {
     if (input.id) {
       const existing = this.checkpoints.find(cp => cp.id === input.id);
-      if (existing) return existing;
+      if (existing) return verifyCheckpointReplay(existing, input);
     }
     const u = this.users.get(input.userId);
     const now = new Date().toISOString();
@@ -2112,6 +2125,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
       await checkpoint.run();
       saved = await this.getCheckpoint(id);
       if (!saved) throw new Error("Checkpoint disappeared during share.");
+      verifyCheckpointReplay(saved, input);
     }
     const content = saved ?? input;
     const searchEntry = this.db
@@ -2143,7 +2157,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
       } catch (error) {
         // A committed batch is authoritative even if its acknowledgement was lost.
         const saved = input.id && await this.getCheckpoint(id);
-        if (saved) return saved;
+        if (saved) return verifyCheckpointReplay(saved, input);
         throw error;
       }
     } else {
