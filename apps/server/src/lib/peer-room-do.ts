@@ -120,7 +120,7 @@ export class PeerRoomDO {
 
   constructor(
     private readonly state: DurableObjectStateLike,
-    private readonly _env?: unknown,
+    _env?: unknown,
   ) {}
 
   private ensureSqlSchema(): SqlStorageLike | null {
