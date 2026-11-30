@@ -2105,53 +2105,37 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
         now,
       );
 
+    // Without transactions the primary write may have succeeded previously.
+    // Rebuild derived entries from the first committed payload on every retry.
+    let saved: PeerCheckpointRecord | null = null;
+    if (resumable) {
+      await checkpoint.run();
+      saved = await this.getCheckpoint(id);
+      if (!saved) throw new Error("Checkpoint disappeared during share.");
+    }
+    const content = saved ?? input;
     const searchEntry = this.db
       .prepare(
         `INSERT INTO peer_checkpoints_fts (
            checkpoint_id, session_id, repo, user_id,
            title, summary, decisions_text, open_questions_text, files_text
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+         ${resumable ? "WHERE NOT EXISTS (SELECT 1 FROM peer_checkpoints_fts WHERE checkpoint_id = ?1)" : ""}`,
       )
       .bind(
-        id,
-        sessionId ?? "",
-        repo ?? "",
-        input.userId,
-        input.title,
-        input.summary,
-        input.decisions.join(" "),
-        input.openQuestions.join(" "),
-        input.files.join(" "),
+        id, sessionId ?? "", repo ?? "", input.userId, content.title, content.summary,
+        content.decisions.join(" "), content.openQuestions.join(" "), content.files.join(" "),
       );
 
-    const writes = [checkpoint, searchEntry];
+    const writes = saved ? [searchEntry] : [checkpoint, searchEntry];
     if (sessionId) {
+      const timestamp = saved?.createdAt ?? now;
       writes.push(
         this.db.prepare(
-          `UPDATE peer_session_members SET last_seen_at = ? WHERE session_id = ? AND user_id = ?`,
-        ).bind(now, sessionId, input.userId),
-        this.db.prepare(`UPDATE peer_sessions SET updated_at = ? WHERE id = ?`).bind(now, sessionId),
+          `UPDATE peer_session_members SET last_seen_at = MAX(last_seen_at, ?) WHERE session_id = ? AND user_id = ?`,
+        ).bind(timestamp, sessionId, input.userId),
+        this.db.prepare(`UPDATE peer_sessions SET updated_at = MAX(updated_at, ?) WHERE id = ?`).bind(timestamp, sessionId),
       );
-    }
-    if (resumable) {
-      // A prepare-only adapter can stop between writes. On retry, resume
-      // from the original row and rebuild the derived entries from its data.
-      await checkpoint.run();
-      const saved = (await this.getCheckpoint(id))!;
-      await this.db.prepare(
-        `INSERT INTO peer_checkpoints_fts (checkpoint_id, session_id, repo, user_id, title, summary,
-          decisions_text, open_questions_text, files_text)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
-           (SELECT 1 FROM peer_checkpoints_fts WHERE checkpoint_id = ?)`,
-      ).bind(id, sessionId ?? "", repo ?? "", input.userId, saved.title, saved.summary, saved.decisions.join(" "),
-        saved.openQuestions.join(" "), saved.files.join(" "), id).run();
-      if (sessionId) {
-        await this.db.prepare("UPDATE peer_session_members SET last_seen_at = MAX(last_seen_at, ?) WHERE session_id = ? AND user_id = ?")
-          .bind(saved.createdAt, sessionId, input.userId).run();
-        await this.db.prepare("UPDATE peer_sessions SET updated_at = MAX(updated_at, ?) WHERE id = ?")
-          .bind(saved.createdAt, sessionId).run();
-      }
-      return saved;
     }
     if (this.db.batch) {
       try {
@@ -2166,7 +2150,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
       for (const statement of writes) await statement.run();
     }
 
-    return (await this.getCheckpoint(id))!;
+    return saved ?? (await this.getCheckpoint(id))!;
   }
 
   private async getCheckpoint(id: string): Promise<PeerCheckpointRecord | null> {

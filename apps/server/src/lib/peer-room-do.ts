@@ -640,7 +640,7 @@ class InMemoryDoStorage implements DurableObjectStorageLike {
 }
 
 export class LocalPeerRoomNamespace implements DurableObjectNamespaceLike {
-  private instances = new Map<string, PeerRoomDO>();
+  private stubs = new Map<string, DurableObjectStubLike>();
 
   idFromName(name: string): DurableObjectIdLike {
     return { toString: () => `do_${name}` };
@@ -648,18 +648,22 @@ export class LocalPeerRoomNamespace implements DurableObjectNamespaceLike {
 
   get(id: DurableObjectIdLike): DurableObjectStubLike {
     const key = id.toString();
-    let instance = this.instances.get(key);
-    if (!instance) {
-      instance = new PeerRoomDO({ storage: new InMemoryDoStorage() });
-      this.instances.set(key, instance);
-    }
-    return {
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
-        const req =
-          input instanceof Request ? input : new Request(String(input), init);
-        return instance!.fetch(req);
+    const existing = this.stubs.get(key);
+    if (existing) return existing;
+    const room = new PeerRoomDO({ storage: new InMemoryDoStorage() });
+    let idle = Promise.resolve();
+    const stub: DurableObjectStubLike = {
+      fetch(input, init) {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        // Local KV state uses read/modify/write. Deliver requests in order
+        // for this room so concurrent projections cannot overwrite each other.
+        const response = idle.then(() => room.fetch(req));
+        idle = response.then(() => {}, () => {});
+        return response;
       },
     };
+    this.stubs.set(key, stub);
+    return stub;
   }
 }
 
