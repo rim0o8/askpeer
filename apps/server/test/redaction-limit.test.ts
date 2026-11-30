@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createAskpeerApp } from "../src/app.js";
 
 it("rejects oversized consent text using its UTF-8 byte length", async () => {
@@ -24,11 +24,58 @@ it("checks nested tool arguments before reading room state", async () => {
       name, arguments: { action: "reply", [field]: field === "files" ? [text] : text },
     } }, ctx);
     expect(result?.error?.message).toContain("65536");
+    expect(result?.error?.message).toContain(field);
+  }
+  const redact = await import("../src/lib/redact.js");
+  const scrub = vi.spyOn(redact, "redactServerText");
+  try {
+    const args = { summary: "Document", files: Array(5).fill("x".repeat(65536)) };
+    const result = await handleMcpRpcMessage({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "share", arguments: args } }, ctx);
+    expect(result?.error?.message).toContain("262144");
+    expect(scrub).not.toHaveBeenCalled();
+  } finally {
+    scrub.mockRestore();
   }
 });
 
 it("accepts a field exactly at the limit", async () => {
-  const { exceedsFieldLimit } = await import("../src/lib/redact.js");
-  expect(exceedsFieldLimit("😀".repeat(16384))).toBe(false);
-  expect(exceedsFieldLimit("😀".repeat(16384) + "x")).toBe(true);
+  const { textLimitError } = await import("../src/lib/redact.js");
+  expect(textLimitError("😀".repeat(16384))).toBeNull();
+  expect(textLimitError("😀".repeat(16384) + "x")).toContain("65536");
+});
+
+it.each([
+  ["environment line", "LOG_LEVEL=info # normal configuration\n"],
+  ["URL scheme", "service.example://host/path "],
+  ["inline environment", "configured EXAMPLE_SECRET=fixture; "],
+  ["JWT", "eyJdocument00.eyJdocument00.document00 "],
+  ["PEM", "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----\n"],
+])("bounds scrub time as ordinary %s input grows", async (_label, unit) => {
+  const { redactServerText } = await import("../src/lib/redact.js");
+  const median = (count: number) => {
+    const input = unit.repeat(count);
+    const samples = Array.from({ length: 7 }, () => {
+      const start = performance.now();
+      redactServerText(input);
+      return performance.now() - start;
+    });
+    return samples.sort((a, b) => a - b)[3]!;
+  };
+  median(8);
+  const small = median(32);
+  expect(median(256)).toBeLessThan(Math.max(5, small * 24));
+});
+
+it("scrubs an incomplete private key through the end of the field", async () => {
+  const { redactServerText } = await import("../src/lib/redact.js");
+  expect(redactServerText("before\n-----BEGIN PRIVATE KEY-----\nfixture"))
+    .toBe("before\n[REDACTED]");
+});
+
+it("shares the UTF-8 text allowance across items in a batch", async () => {
+  const { textLimitError } = await import("../src/lib/redact.js");
+  const field = "😀".repeat(16384);
+  const batch = Array.from({ length: 4 }, () => ({ params: { arguments: { summary: field } } }));
+  expect(textLimitError(batch)).toBeNull();
+  expect(textLimitError([...batch, { extra: "x" }])).toContain("262144");
 });

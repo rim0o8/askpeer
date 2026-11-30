@@ -155,12 +155,25 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
   if (!input) return input;
   let text = input;
 
+  // Scan delimiters once. An incomplete private key is sensitive through EOF.
+  const delimiters = /-----(BEGIN|END) [A-Z0-9 ]{0,64}PRIVATE KEY-----/g;
+  let start = -1;
+  let copied = 0;
+  const segments: string[] = [];
+  for (const match of text.matchAll(delimiters)) {
+    if (match[1] === "BEGIN" && start < 0) {
+      start = match.index!;
+    } else if (match[1] === "END" && start >= 0) {
+      segments.push(text.slice(copied, start), REDACTED);
+      copied = match.index! + match[0].length;
+      start = -1;
+    }
+  }
+  if (start >= 0) segments.push(text.slice(copied, start), REDACTED);
+  else if (segments.length) segments.push(text.slice(copied));
+  if (segments.length) text = segments.join("");
   text = text.replace(
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    REDACTED,
-  );
-  text = text.replace(
-    /\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)(?:[^:@/\s'"]+:[^@/\s'"]+|:[A-Za-z0-9._~%!$&'()*+,;=-]+)@/g,
+    /(?<![a-zA-Z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)(?:[^:@/\s'"]+:[^@/\s'"]+|:[A-Za-z0-9._~%!$&'()*+,;=-]+)@/g,
     `$1${REDACTED}@`,
   );
   text = text.replace(
@@ -172,7 +185,7 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
     `$1 ${REDACTED}`,
   );
   text = text.replace(
-    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
     REDACTED,
   );
 
@@ -200,9 +213,13 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
   );
   text = redactQuotedAssignments(text);
   text = text.replace(
-    /^(\s*(?:export\s+)?)([A-Z][A-Z0-9_]{1,})(\s*=\s*)(['"]?)([^\r\n#]+?)\4(\s*(?:#.*)?)$/gm,
-    (full, prefix: string, key: string, eq: string, quote: string, rawVal: string, trailing: string) => {
-      const trimmedVal = rawVal.trim();
+    /^([ \t]*(?:export[ \t]+)?)([A-Z][A-Z0-9_]+)([ \t]*=[ \t]*)([^\r\n#]*)(#.*)?$/gm,
+    (full, prefix: string, key: string, eq: string, value: string, comment = "") => {
+      const trimmed = value.trimEnd();
+      const trailing = value.slice(trimmed.length) + comment;
+      const first = trimmed[0];
+      const quote = (first === "'" || first === '"') && trimmed.endsWith(first) ? first : "";
+      const trimmedVal = (quote ? trimmed.slice(1, -1) : trimmed).trim();
       if (!trimmedVal || trimmedVal === REDACTED || trimmedVal.includes(REDACTED)) {
         return full;
       }
@@ -221,15 +238,19 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
   );
   if (policy === "server") {
     // Inline .env assignments inside prose (e.g. "configured DATABASE_SECRET=mySecret123 in prod")
-    text = text.replace(
-      /\b([A-Z][A-Z0-9_]*?(?:SECRET|TOKEN|PASS|PASSWORD|PWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|CREDENTIAL|SESSION_KEY|ENCRYPTION_KEY|WEBHOOK_SECRET)[A-Z0-9_]*)(\s*=\s*)(['"]?)(?!\[REDACTED\])([^\s'"`,;)]+)\3/g,
-      (_full, key: string, eq: string, quote: string, val: string) => {
-        if (SAFE_TRIVIAL_VALUES.test(val) || /^\$\{[A-Z0-9_]+\}$/.test(val)) {
-          return `${key}${eq}${quote}${val}${quote}`;
-        }
-        return `${key}${eq}${quote}${REDACTED}${quote}`;
-      },
-    );
+    const keys = /\b([A-Z][A-Z0-9_]*)(\s*=\s*)/g;
+    const value = /(['"]?)(?!\[REDACTED\])([^\s'"`,;)]+)\1/y;
+    const parts: string[] = [];
+    let copied = 0;
+    for (let key; (key = keys.exec(text));) {
+      if (!SENSITIVE_KEY_PATTERN.test(key[1]!)) continue;
+      value.lastIndex = keys.lastIndex;
+      const match = value.exec(text);
+      if (!match || SAFE_TRIVIAL_VALUES.test(match[2]!) || /^\$\{[A-Z0-9_]+\}$/.test(match[2]!)) continue;
+      parts.push(text.slice(copied, keys.lastIndex), match[1]!, REDACTED, match[1]!);
+      copied = keys.lastIndex = value.lastIndex;
+    }
+    if (parts.length) text = parts.join("") + text.slice(copied);
   }
   text = text.replace(
     /(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/=_-]{24,})(?![A-Za-z0-9+/=_-])/g,
