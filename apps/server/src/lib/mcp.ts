@@ -974,10 +974,19 @@ export async function handleMcpRpcMessage(
           });
         }
 
+        let checkpointId: string;
+        if (typeof key === "string") {
+          checkpointId = "cp_" + await hashApiToken(JSON.stringify([room.id, ctx.caller.id, key]));
+        } else {
+          const latest = await ctx.storage.latestRoomCheckpoint(room.id, ctx.caller.id);
+          const payload = canonicalCheckpointPayload(scrubbed);
+          // Bind a new operation to its predecessor so concurrent identical retries converge.
+          checkpointId = latest && canonicalCheckpointPayload(latest) === payload
+            ? latest.id
+            : "cp_" + await hashApiToken(JSON.stringify([room.id, ctx.caller.id, latest?.id ?? null, payload]));
+        }
         const cp = await ctx.storage.createPeerCheckpoint({
-          id: "cp_" + await hashApiToken(JSON.stringify(typeof key === "string"
-            ? [room.id, ctx.caller.id, key]
-            : [room.id, ctx.caller.id, "payload", canonicalCheckpointPayload(scrubbed)])),
+          id: checkpointId,
           sessionId: room.id,
           userId: ctx.caller.id,
           ...scrubbed,

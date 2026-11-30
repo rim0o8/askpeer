@@ -1147,6 +1147,9 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       expect(same.structured.checkpoint_id).toBe(normalized.structured.checkpoint_id);
       const different = await mcpToolCall(alice, "share", { title: "Canonical", summary: "Public note" });
       expect(different.structured.checkpoint_id).not.toBe(normalized.structured.checkpoint_id);
+      const again = await mcpToolCall(alice, "share", { title: "Canonical", summary: "APP_SECRET=sample-three" });
+      expect(again.structured.checkpoint_id).not.toBe(normalized.structured.checkpoint_id);
+      expect((await roomClient.getState()).checkpoints[0]?.id).toBe(again.structured.checkpoint_id);
       const explicit = { idempotency_key: "independent", title: "Canonical", summary: "Public note" };
       const original = await mcpToolCall(alice, "share", explicit);
       expect(original.structured.checkpoint_id).not.toBe(different.structured.checkpoint_id);

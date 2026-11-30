@@ -248,7 +248,7 @@ export class PeerRoomDO {
       }));
 
     const checkpoints: PeerRoomCheckpoint[] = sql
-      .exec(`SELECT * FROM room_checkpoints ORDER BY created_at DESC LIMIT 100`)
+      .exec(`SELECT * FROM room_checkpoints ORDER BY created_at DESC, rowid DESC LIMIT 100`)
       .toArray()
       .map((r) => ({
         id: String(r.id),

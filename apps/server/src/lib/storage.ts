@@ -306,6 +306,7 @@ export interface StorageAdapter {
     files: string[];
     branch: string;
   }): Promise<PeerCheckpointRecord>;
+  latestRoomCheckpoint(sessionId: string, userId: string): Promise<PeerCheckpointRecord | null>;
   listPeerCheckpointsForSession(
     sessionId: string,
   ): Promise<PeerCheckpointRecord[]>;
@@ -957,6 +958,10 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     };
     this.checkpoints.unshift(rec);
     return rec;
+  }
+
+  async latestRoomCheckpoint(sessionId: string, userId: string): Promise<PeerCheckpointRecord | null> {
+    return this.checkpoints.find(cp => cp.sessionId === sessionId && cp.userId === userId) ?? null;
   }
 
   async listPeerCheckpointsForSession(
@@ -2180,6 +2185,14 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
     return row ? this.mapCheckpoint(row) : null;
   }
 
+  async latestRoomCheckpoint(sessionId: string, userId: string): Promise<PeerCheckpointRecord | null> {
+    const row = await this.db.prepare(
+      `SELECT c.*, u.github_login, u.display_name FROM peer_checkpoints c JOIN users u ON u.id = c.user_id
+       WHERE c.session_id = ? AND c.user_id = ? ORDER BY c.created_at DESC, c.rowid DESC LIMIT 1`,
+    ).bind(sessionId, userId).first<Record<string, unknown>>();
+    return row ? this.mapCheckpoint(row) : null;
+  }
+
   async listPeerCheckpointsForSession(
     sessionId: string,
   ): Promise<PeerCheckpointRecord[]> {
@@ -2189,7 +2202,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
          FROM peer_checkpoints c
          JOIN users u ON u.id = c.user_id
          WHERE c.session_id = ?
-         ORDER BY c.created_at DESC
+         ORDER BY c.created_at DESC, c.rowid DESC
          LIMIT 100`,
       )
       .bind(sessionId)
@@ -2205,7 +2218,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
          FROM peer_checkpoints c
          JOIN users u ON u.id = c.user_id
          WHERE c.repo = ?
-         ORDER BY c.created_at DESC
+         ORDER BY c.created_at DESC, c.rowid DESC
          LIMIT 100`,
       )
       .bind(norm)

@@ -24,3 +24,20 @@ it("keeps one local checkpoint per operation during concurrent shares and retrie
   await Promise.all([...projected.checkpoints, ...projected.checkpoints].map(cp => replacement.addCheckpoint(cp)));
   expect((await replacement.getState()).checkpoints.map(cp => cp.id).sort()).toEqual(primary.map(cp => cp.id).sort());
 });
+
+it("deduplicates only consecutive unkeyed shares by this caller", async () => {
+  const storage = new InMemoryStorageAdapter();
+  const peerRoomNamespace = new LocalPeerRoomNamespace();
+  const caller = await storage.upsertUser({ githubId: 1, githubLogin: "fixture", displayName: null, avatarUrl: null, encryptedGithubToken: "" });
+  const room = await storage.createPeerSession({ creatorUserId: caller.id, name: "fixture" });
+  const ctx = { caller, storage, peerRoomNamespace, baseUrl: "http://localhost", llm: new LocalGroundedTwinProvider() };
+  for (const summary of ["X", "Y", "X", "X"]) {
+    await handleMcpRpcMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+      name: "share", arguments: { session_id: room.id, summary },
+    } }, ctx);
+  }
+  const primary = await storage.listPeerCheckpointsForSession(room.id);
+  expect(primary.map(cp => cp.summary)).toEqual(["X", "Y", "X"]);
+  expect((await new PeerRoomClient(peerRoomNamespace, room.id).getState()).checkpoints.map(cp => cp.id))
+    .toEqual(primary.map(cp => cp.id));
+});
