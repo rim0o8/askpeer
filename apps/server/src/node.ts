@@ -43,13 +43,13 @@ function tryServeLocalMedia(request: Request): Response | null {
     "X-Content-Type-Options": "nosniff",
   };
 
-  const rangeHeader = request.headers.get("range");
-  if (rangeHeader?.startsWith("bytes=") && rangeHeader !== "bytes=" && rangeHeader !== "bytes=-") {
-    const [rawStart, rawEnd] = rangeHeader.slice(6).split("-");
+  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
+  if (range && (range[1] || range[2])) {
+    const [, rawStart, rawEnd] = range;
     const total = stat.size;
-    const start = rawStart ? Number.parseInt(rawStart, 10) : Math.max(0, total - Number(rawEnd));
-    const end = rawStart && rawEnd ? Math.min(Number.parseInt(rawEnd, 10), total - 1) : total - 1;
-    if ((!rawStart && !/^\d+$/.test(rawEnd ?? "")) || Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+    const start = rawStart ? Number(rawStart) : Math.max(0, total - Number(rawEnd));
+    const end = rawStart && rawEnd ? Math.min(Number(rawEnd), total - 1) : total - 1;
+    if (start > end || start >= total) {
       return new Response(null, {
         status: 416,
         headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
