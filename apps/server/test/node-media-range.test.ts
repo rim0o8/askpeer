@@ -14,6 +14,15 @@ it("serves suffix ranges as the final N bytes for GET and HEAD", async () => {
     const [banner] = await Promise.race([once(server.stdout, "data"), exited]);
     const origin = String(banner).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
     expect(origin).toBeDefined();
+    for (const range of ["bytes=", "bytes=-"]) {
+      for (const method of ["GET", "HEAD"]) {
+        const response = await fetch(origin + "/media/askpeer-lp-demo-poster.webp", { method, headers: { Range: range } });
+        expect(response.status).toBe(200);
+        expect(response.headers.get("content-range")).toBeNull();
+        expect(Number(response.headers.get("content-length"))).toBe(poster.length);
+        expect(Buffer.from(await response.arrayBuffer()).equals(method === "GET" ? poster : Buffer.alloc(0))).toBe(true);
+      }
+    }
     for (const size of [16, 1, 0, 255, poster.length - 1, poster.length, poster.length + 1]) {
       for (const method of ["GET", "HEAD"]) {
         const res = await fetch(origin + "/media/askpeer-lp-demo-poster.webp", {

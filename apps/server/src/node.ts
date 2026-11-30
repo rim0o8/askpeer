@@ -44,7 +44,7 @@ function tryServeLocalMedia(request: Request): Response | null {
   };
 
   const rangeHeader = request.headers.get("range");
-  if (rangeHeader && rangeHeader.startsWith("bytes=")) {
+  if (rangeHeader?.startsWith("bytes=") && rangeHeader !== "bytes=" && rangeHeader !== "bytes=-") {
     const [rawStart, rawEnd] = rangeHeader.slice(6).split("-");
     const total = stat.size;
     const start = rawStart ? Number.parseInt(rawStart, 10) : Math.max(0, total - Number(rawEnd));
