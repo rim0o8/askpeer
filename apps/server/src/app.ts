@@ -87,6 +87,7 @@ export interface AskpeerBindings {
 }
 
 export interface CreateAskpeerAppOptions {
+  requireD1?: boolean;
   storage?: StorageAdapter;
   kv?: KvNamespaceLike;
   peerRoomNamespace?: DurableObjectNamespaceLike;
@@ -257,24 +258,32 @@ export function createAskpeerApp(options?: CreateAskpeerAppOptions) {
     return storage.getOrCreateSystemSecret("encryption_key_v1");
   }
 
-  // Health check for Cloud Run / Cloudflare Workers probes
-  app.get("/healthz", (c) =>
-    c.json({ ok: true, service: "askpeer", version: "0.2.0" }),
-  );
-
-  app.get("/readyz", async (c) => {
+  const verifiedBindings = new WeakSet<D1DatabaseLike>();
+  app.use("*", async (c, next) => {
     const db = resolveEnv(c.env).DB;
-    if (db) {
-      try {
-        const schema = await db.prepare(refreshSchemaQuery).first<{ ready: number }>();
-        if (schema?.ready === 1) return c.json({ ready: true });
-      } catch {
-        // An unavailable database or missing column also prevents safe rotation.
-      }
-      return c.json({ ready: false, error: "Check D1 connectivity and migration 0003 (family_id and oauth_refresh_predecessor)." }, 503);
+    const path = c.req.path;
+    if (!db && options?.requireD1 && path !== "/healthz") {
+      return c.json({ ready: false, error: "temporarily_unavailable", error_description: "D1 binding is unavailable." }, 503);
     }
-    return c.json({ ready: true });
+    if (db && path !== "/healthz" && (path === "/readyz" || path === "/oauth/token" || !verifiedBindings.has(db))) {
+      let ready = false;
+      try {
+        ready = (await db.prepare(refreshSchemaQuery).first<{ ready: number }>())?.ready === 1;
+      } catch {
+        // Missing columns and unavailable bindings must also fail readiness.
+      }
+      if (!ready) {
+        verifiedBindings.delete(db);
+        return c.json({ ready: false, error: "temporarily_unavailable",
+          error_description: "Check D1 connectivity and refresh-family migration 0003." },
+          503, { ...OAUTH_CORS_HEADERS, "Retry-After": "5", "Cache-Control": "no-store" });
+      }
+      verifiedBindings.add(db);
+    }
+    await next();
   });
+  app.get("/healthz", (c) => c.json({ ok: true, service: "askpeer", version: "0.2.0" }));
+  app.get("/readyz", (c) => c.json({ ready: true }));
 
   // SVG favicon
   app.get("/icon.svg", () => {

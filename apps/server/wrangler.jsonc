@@ -3,6 +3,7 @@
   "name": "askpeer",
   "main": "src/worker.ts",
   "compatibility_date": "2025-11-01",
+  "build": { "command": "node scripts/worker-build-gate.mjs" },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS"

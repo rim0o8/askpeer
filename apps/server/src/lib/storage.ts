@@ -1,4 +1,4 @@
-import { predecessorTrigger } from "./refresh-schema.js";
+import { predecessorTrigger, refreshSchemaQuery } from "./refresh-schema.js";
 import {
   generateRandomHexSecret,
   mintPairingCode,
@@ -1771,6 +1771,8 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
         input.clientId ?? null, input.clientId ?? null)
       .first<Record<string, unknown>>();
     if (!row) {
+      const schema = await this.db.prepare(refreshSchemaQuery).first<{ ready: number }>();
+      if (schema?.ready !== 1) throw new Error("D1 refresh schema unavailable");
       await this.db.prepare(
         `UPDATE oauth_tokens SET revoked = 1
          WHERE revoked = 0 AND family_id = (

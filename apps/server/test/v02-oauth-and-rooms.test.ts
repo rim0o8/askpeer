@@ -763,8 +763,22 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       const trigger = sqlite.prepare("SELECT sql FROM sqlite_master WHERE name='oauth_refresh_predecessor'").get()!;
       sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
       expect((await ready()).status).toBe(503);
+      const blockedRefresh = await app.fetch(new Request("http://localhost/oauth/token", { method: "POST",
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "fixture" }) }), workerEnv);
+      expect(blockedRefresh.status).toBe(503);
+      expect(await blockedRefresh.json()).toMatchObject({ error: "temporarily_unavailable" });
+      expect((await app.fetch(new Request("http://localhost/mcp"), workerEnv)).status).toBe(503);
+      sqlite.exec("CREATE TRIGGER oauth_refresh_predecessor AFTER UPDATE ON oauth_tokens BEGIN SELECT 1; END");
+      expect((await ready()).status).toBe(503);
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
       sqlite.exec(String(trigger.sql));
       expect((await ready()).status).toBe(200);
+      // SQLite permits installing the expected trigger on a table lacking the column.
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor; DROP INDEX idx_oauth_tokens_family_live; ALTER TABLE oauth_tokens DROP COLUMN family_id");
+      sqlite.exec(String(trigger.sql));
+      expect((await ready()).status).toBe(503);
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
+      sqlite.exec(fs.readFileSync(path.resolve(__dirname, "../db/migrations/0003_refresh_family.sql"), "utf8"));
 
       // Verify v0.1 CLI token login & sync work 100% on migrated D1
       const v01Auth = await app.fetch(
@@ -1230,7 +1244,7 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       sqlite.exec(`CREATE TRIGGER fail_tombstone BEFORE INSERT ON oauth_tokens WHEN NEW.revoked = 1
         BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`);
       sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
-      expect(await db.rotateOAuthRefreshToken(rotation)).toBeNull();
+      await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow("schema unavailable");
       sqlite.exec(String(trigger.sql));
       await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow(/synthetic write failure/);
       expect(sqlite.prepare("SELECT revoked FROM oauth_tokens WHERE access_token_hash = ?").get("fixture-access-1")).toEqual({ revoked: 0 });

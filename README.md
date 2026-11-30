@@ -67,6 +67,8 @@ MIT — see [LICENSE](./LICENSE).
 
 ## Deploying the refresh-family migration
 
-Use `pnpm --filter @askpeer/server deploy` for the Worker. The script applies outstanding tracked D1 migrations from `db/migrations`, checks the column and trigger on the same binding, then runs Wrangler deploy. A migration error (including an inconsistent migration ledger) stops the command. Use `/readyz` to check schema readiness. Rotation also verifies the trigger within its UPDATE. A missing trigger leaves the current token intact.
+Use `pnpm --filter @askpeer/server run deploy:worker` with Node 22.13 or newer. The command recognizes fully applied migrations on databases with an empty Wrangler ledger. It checks the schema changes before recording each receipt, applies outstanding D1 migrations, and tests the installed refresh trigger program against disposable local token records. The Wrangler build hook requires this gate for publication.
+
+Worker requests check D1 readiness on first use. The token endpoint and `/readyz` repeat the check. An unavailable schema returns HTTP 503 with `temporarily_unavailable`, allowing a client to retry after repair.
 
 Refresh replay immediately revokes the family. These public clients have no sender-bound credential that distinguishes a lost-response retry from another holder of the same refresh token. Recover a lost rotation response by authorizing again.

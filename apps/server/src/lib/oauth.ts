@@ -680,14 +680,15 @@ export async function handleTokenEndpoint(optsIn: {
       nowMs + REFRESH_TOKEN_TTL_SECONDS * 1000,
     ).toISOString();
 
-    const rotated = await optsIn.storage.rotateOAuthRefreshToken({
-      clientId: clientId || undefined,
-      oldRefreshTokenHash,
-      newAccessTokenHash,
-      newRefreshTokenHash,
-      accessExpiresAt,
-      refreshExpiresAt,
-    });
+    let rotated;
+    try {
+      rotated = await optsIn.storage.rotateOAuthRefreshToken({
+        clientId: clientId || undefined, oldRefreshTokenHash, newAccessTokenHash, newRefreshTokenHash,
+        accessExpiresAt, refreshExpiresAt,
+      });
+    } catch {
+      return { status: 503, payload: { error: "temporarily_unavailable", error_description: "Token storage is unavailable." } };
+    }
 
     if (!rotated || (clientId && rotated.clientId !== clientId)) {
       return {
