@@ -12,10 +12,12 @@
     "build": "pnpm --filter askpeer build && pnpm --filter @askpeer/server build",
     "test": "pnpm --filter askpeer test && pnpm --filter @askpeer/server test",
     "typecheck": "pnpm --filter askpeer typecheck && pnpm --filter @askpeer/server typecheck",
-    "dev": "pnpm --filter @askpeer/server dev"
+    "dev": "pnpm --filter @askpeer/server dev",
+    "test:browser": "pnpm --filter @askpeer/server build && node --test apps/server/test/browser/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "playwright-core": "1.58.2",
     "typescript": "^5.8.3",
     "vitest": "^5.1.2"
   }
