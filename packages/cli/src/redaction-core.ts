@@ -127,6 +127,30 @@ function isHighEntropySecret(candidate: string): boolean {
   return false;
 }
 
+// Each key is scanned from a word boundary exactly once. A value scan
+// stops at the next quote or newline, even when the quote is unmatched.
+function redactQuotedAssignments(text: string): string {
+  const heads = /\b([A-Za-z0-9_]+)['"]?\s*[:=]\s*(['"])/g;
+  const sensitive = /secret|token|password|passwd|api_?key|private_?key|access_?key|client_secret|encryption_key/i;
+  const value = /[^'"\r\n]*/y;
+  const parts: string[] = [];
+  let copied = 0;
+  for (let head; (head = heads.exec(text));) {
+    if (!sensitive.test(head[1]!)) continue;
+    const start = heads.lastIndex;
+    value.lastIndex = start;
+    value.exec(text);
+    const end = value.lastIndex;
+    if (text[end] !== head[2] || end - start < 4 || text.startsWith(REDACTED, start)) continue;
+    parts.push(text.slice(copied, start), REDACTED);
+    copied = end;
+    heads.lastIndex = end + 1;
+  }
+  if (!parts.length) return text;
+  parts.push(text.slice(copied));
+  return parts.join("");
+}
+
 export function redactWithPolicy(input: string, policy: "cli" | "server"): string {
   if (!input) return input;
   let text = input;
@@ -174,10 +198,7 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
     /((?:aws_secret_access_key|AWS_SECRET_ACCESS_KEY|awsSecretAccessKey)\s*[:=]\s*['"]?)([A-Za-z0-9/+=]{32,})(['"]?)/g,
     `$1${REDACTED}$3`,
   );
-  text = text.replace(
-    /(['"]?[A-Za-z0-9_]*?(?:secret|token|password|passwd|api_?key|private_?key|access_?key|client_secret|encryption_key)[A-Za-z0-9_]*?['"]?\s*[:=]\s*)(['"])(?!\[REDACTED\])([^'"\r\n]{4,})\2/gi,
-    `$1$2${REDACTED}$2`,
-  );
+  text = redactQuotedAssignments(text);
   text = text.replace(
     /^(\s*(?:export\s+)?)([A-Z][A-Z0-9_]{1,})(\s*=\s*)(['"]?)([^\r\n#]+?)\4(\s*(?:#.*)?)$/gm,
     (full, prefix: string, key: string, eq: string, quote: string, rawVal: string, trailing: string) => {

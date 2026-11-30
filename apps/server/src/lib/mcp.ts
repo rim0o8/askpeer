@@ -9,7 +9,7 @@ import {
   PeerRoomClient,
   type DurableObjectNamespaceLike,
 } from "./peer-room-do.js";
-import { redactServerText } from "./redact.js";
+import { exceedsFieldLimit, fieldLimitError, redactServerText } from "./redact.js";
 import {
   normalizeRepoSlug,
   type DecisionMemoryRecord,
@@ -519,6 +519,8 @@ export async function handleMcpRpcMessage(
       params.arguments && typeof params.arguments === "object"
         ? (params.arguments as Record<string, unknown>)
         : {};
+
+    if (exceedsFieldLimit(args)) return rpcError(reqId, -32602, fieldLimitError);
 
     const finalize = async (outcome: RawToolOutcome): Promise<JsonRpcResponse> => {
       const currentActiveId =

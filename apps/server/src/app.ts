@@ -51,7 +51,7 @@ import {
   LocalPeerRoomNamespace,
   type DurableObjectNamespaceLike,
 } from "./lib/peer-room-do.js";
-import { redactServerDeep, redactServerText } from "./lib/redact.js";
+import { exceedsFieldLimit, fieldLimitError, redactServerDeep, redactServerText } from "./lib/redact.js";
 import {
   D1SqliteStorageAdapter,
   InMemoryStorageAdapter,
@@ -524,6 +524,8 @@ export function createAskpeerApp(options?: CreateAskpeerAppOptions) {
         form[k] = v;
       });
     }
+
+    if (exceedsFieldLimit(form)) return new Response(fieldLimitError, { status: 413 });
 
     const clientId = (form.client_id ?? "").trim();
     const redirectUri = (form.redirect_uri ?? "").trim();
@@ -1402,6 +1404,7 @@ export function createAskpeerApp(options?: CreateAskpeerAppOptions) {
       return c.json({ error: "Invalid JSON body." }, 400);
     }
 
+    if (exceedsFieldLimit(raw)) return c.json({ error: fieldLimitError }, 413);
     const parsed = SyncSchema.safeParse(raw);
     if (!parsed.success) {
       return c.json(
