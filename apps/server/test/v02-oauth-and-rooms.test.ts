@@ -9,6 +9,7 @@ import {
   normalizePairingCode,
 } from "../src/lib/crypto.js";
 import {
+  PeerRoomClient,
   PeerRoomDO,
   type DurableObjectIdLike,
   type DurableObjectNamespaceLike,
@@ -24,8 +25,23 @@ import type {
 
 const joinParts = (sep: string, ...parts: string[]) => parts.join(sep);
 
-function createSqliteD1Mock(sqlite: DatabaseSync): D1DatabaseLike {
+function createSqliteD1Mock(sqlite: DatabaseSync, onRoundTrip: () => void = () => {}): D1DatabaseLike {
+  let inBatch = false;
   return {
+    async batch(statements: D1PreparedStatementLike[]) {
+      onRoundTrip();
+      sqlite.exec("BEGIN");
+      inBatch = true;
+      try {
+        for (const statement of statements) await statement.run();
+        sqlite.exec("COMMIT");
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      } finally {
+        inBatch = false;
+      }
+    },
     prepare(query: string): D1PreparedStatementLike {
       let bound: unknown[] = [];
       const stmtObj: D1PreparedStatementLike = {
@@ -34,6 +50,7 @@ function createSqliteD1Mock(sqlite: DatabaseSync): D1DatabaseLike {
           return stmtObj;
         },
         async first<T>() {
+          if (!inBatch) onRoundTrip();
           const s = sqlite.prepare(query);
           const row = s.get(
             ...(bound as Array<string | number | null>),
@@ -41,6 +58,7 @@ function createSqliteD1Mock(sqlite: DatabaseSync): D1DatabaseLike {
           return row ?? null;
         },
         async all<T>() {
+          if (!inBatch) onRoundTrip();
           const s = sqlite.prepare(query);
           const results = s.all(
             ...(bound as Array<string | number | null>),
@@ -48,6 +66,7 @@ function createSqliteD1Mock(sqlite: DatabaseSync): D1DatabaseLike {
           return { results };
         },
         async run() {
+          if (!inBatch) onRoundTrip();
           const s = sqlite.prepare(query);
           return s.run(...(bound as Array<string | number | null>));
         },
@@ -61,7 +80,7 @@ function createSqliteD1Mock(sqlite: DatabaseSync): D1DatabaseLike {
  * Wraps real `node:sqlite` (`DatabaseSync`) instances as Cloudflare SQLite Durable Objects
  * (`state.storage.sql`) so `PeerRoomDO`'s SQLite engine is tested end-to-end!
  */
-function createSqliteDurableObjectNamespace(): {
+function createSqliteDurableObjectNamespace(onRequest: (path: string, phase: "before" | "after") => void = () => {}): {
   namespace: DurableObjectNamespaceLike;
   inspectRoomTableCount: (sessionId: string) => number;
   closeAll: () => void;
@@ -125,10 +144,14 @@ function createSqliteDurableObjectNamespace(): {
       }
 
       return {
-        fetch(input: RequestInfo | URL, init?: RequestInit) {
+        async fetch(input: RequestInfo | URL, init?: RequestInit) {
           const req =
             input instanceof Request ? input : new Request(String(input), init);
-          return instance!.fetch(req);
+          const path = new URL(req.url).pathname;
+          onRequest(path, "before");
+          const response = await instance!.fetch(req);
+          onRequest(path, "after");
+          return response;
         },
       };
     },
@@ -602,7 +625,17 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
 
   it("upgrades v0.1 D1 schema with zero data loss and runs full Zero-CLI PeerRoomDO + D1 pairing, secret scrubbing, 2-peer auto-ask, @all, inbox notice, and Mcp-Session-Id lifecycle", async () => {
     const sqlite = new DatabaseSync(":memory:");
-    const doHarness = createSqliteDurableObjectNamespace();
+    let d1Trips = 0;
+    let doTrips = 0;
+    const profiling = process.env.ASKPEER_PROFILE_STORAGE === "1";
+    let failCheckpoint: "before" | "after" | undefined;
+    const doHarness = createSqliteDurableObjectNamespace((path, phase) => {
+      if (phase === "before") doTrips++;
+      if (path === "/checkpoint" && phase === failCheckpoint) {
+        failCheckpoint = undefined;
+        throw Error("Synthetic projection transport failure");
+      }
+    });
 
     try {
       // 1. Seed legacy v0.1 D1 schema + existing v0.1 rows BEFORE running 0002 migration!
@@ -691,7 +724,7 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
         sqlite.exec(`${stmt};`);
       }
 
-      const d1Mock = createSqliteD1Mock(sqlite);
+      const d1Mock = createSqliteD1Mock(sqlite, () => { d1Trips++; });
       const fakeV01Gho = joinParts("_", "gho", "legacyV01Token999");
       const app = createAskpeerApp({
         peerRoomNamespace: doHarness.namespace,
@@ -856,6 +889,8 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
         if (user.mcpSessionId) {
           headers["Mcp-Session-Id"] = user.mcpSessionId;
         }
+        d1Trips = 0;
+        doTrips = 0;
         const res = await app.fetch(
           new Request("https://askpeer.dev/mcp", {
             method: "POST",
@@ -878,6 +913,9 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
             isError?: boolean;
           };
         };
+        if (profiling) {
+          console.log(name, args.action ?? "", { d1Trips, doTrips });
+        }
         return {
           text: json.result.content[0]?.text ?? "",
           structured: json.result.structuredContent ?? {},
@@ -914,6 +952,17 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       expect(aloneAsk.structured.connected).toBe(false);
       expect(aloneAsk.text).toContain(roomCode);
       expect(aloneAsk.text).toContain(`https://askpeer.dev/join/${roomCode}`);
+
+      // Fail the last D1 write of a room checkpoint after its primary and
+      // search rows have been staged. A failed share must leave neither row.
+      sqlite.exec(`CREATE TRIGGER fail_checkpoint BEFORE UPDATE OF updated_at ON peer_sessions
+        BEGIN SELECT RAISE(ABORT, 'fixture checkpoint write failure'); END`);
+      const failed = await mcpToolCall(alice, "share", { title: "interrupted", summary: "fixture" });
+      expect(failed.isError).toBe(true);
+      sqlite.exec("DROP TRIGGER fail_checkpoint");
+      for (const table of ["peer_checkpoints", "peer_checkpoints_fts"]) {
+        expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE title = ?`).get("interrupted")).toEqual({ n: 0 });
+      }
 
       // 4. Alice calls share() with architectural decisions AND synthetic secrets -> verify server scrubbing + /join/:code privacy!
       const fakeOpenAi = joinParts(
@@ -1065,6 +1114,20 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       expect(charlieMultiAsk.structured.to).toBe("@all");
       expect(charlieMultiAsk.text).toContain("@bob-test");
       expect(charlieMultiAsk.text).toContain("5");
+
+      if (profiling) {
+        const roomClient = new PeerRoomClient(doHarness.namespace, sessionId);
+        for (const phase of ["before", "after"] as const) {
+          const title = "Projection interruption " + phase;
+          failCheckpoint = phase;
+          for (const attempt of ["first", "retry"]) {
+            const response = await mcpToolCall(alice, "share", { title, summary: "fixture" });
+            const primary = sqlite.prepare("SELECT COUNT(*) AS n FROM peer_checkpoints WHERE title = ?").get(title);
+            const projection = (await roomClient.getState()).checkpoints.filter(cp => cp.title === title);
+            console.log("Projection", { phase, attempt, error: response.isError, primary: primary?.n, projected: projection.length });
+          }
+        }
+      }
 
       // 11. Session list + leave + PeerRoomDO destroy when empty + DELETE /mcp session termination
       const listSessions = await mcpToolCall(alice, "session", {
