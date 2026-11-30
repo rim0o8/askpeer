@@ -768,11 +768,12 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     name: string;
   }): Promise<PeerSessionRecord> {
     let code = mintPairingCode();
-    for (let i = 0; i < 20; i++) {
+    for (let retries = 0; ; retries++) {
       const collision = [...this.peerSessions.values()].some(
         (s) => s.code === code && s.status === "active",
       );
       if (!collision) break;
+      if (retries === 20) throw new Error("Unable to allocate a unique pairing code.");
       code = mintPairingCode();
     }
     const now = new Date().toISOString();
