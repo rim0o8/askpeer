@@ -175,3 +175,19 @@ it("uses the hexadecimal entropy cutoff for long synthetic hex strings", () => {
     }
   }
 });
+
+it("scales near linearly on bounded plain-text identifiers", () => {
+  const median = (size: number) => {
+    const text = "documentIdentifier".repeat(size);
+    const samples: number[] = [];
+    for (let sample = 0; sample < 7; sample++) {
+      const start = performance.now();
+      for (let run = 0; run < 4; run++) redactText(text);
+      samples.push(performance.now() - start);
+    }
+    return samples.sort((a, b) => a - b)[3]!;
+  };
+  median(32);
+  const small = median(64);
+  expect(median(512)).toBeLessThan(Math.max(4, small * 24));
+});
