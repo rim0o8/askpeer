@@ -268,13 +268,14 @@ export function mintMcpSessionId(): string {
 
 export function mintPairingCode(): string {
   const arr = new Uint32Array(1);
-  // Rejection-sample < 4_294_000_000 (divisible by 900_000) to avoid modulo bias
+  const codeCount = 900_000;
+  const limit = Math.floor(2 ** 32 / codeCount) * codeCount;
   let val = 0;
   do {
     globalThis.crypto.getRandomValues(arr);
     val = arr[0]!;
-  } while (val >= 4_294_000_000);
-  const sixDigits = 100_000 + (val % 900_000);
+  } while (val >= limit);
+  const sixDigits = 100_000 + (val % codeCount);
   const str = String(sixDigits).padStart(6, "0");
   return `${str.slice(0, 3)}-${str.slice(3)}`;
 }
