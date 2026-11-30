@@ -64,3 +64,27 @@ it("keeps a Worker without its D1 binding out of service", async () => {
   expect((await worker.request("http://localhost/readyz")).status).toBe(503);
   expect((await worker.request("http://localhost/healthz")).status).toBe(200);
 });
+
+it.each(["absent", "wrong definition", "valid"])("verifies the family index with a complete ledger: %s", (index) => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(readFileSync(new URL("../db/schema.sql", import.meta.url), "utf8"));
+    db.exec(ledgerSeedSql());
+    expect(db.prepare("SELECT count(*) AS n FROM d1_migrations").get()?.n).toBe(2);
+    if (index !== "valid") db.exec("DROP INDEX idx_oauth_tokens_family_live");
+    if (index === "wrong definition") db.exec("CREATE INDEX idx_oauth_tokens_family_live ON oauth_tokens(client_id)");
+
+    let published = false;
+    const run = (args: string[], json = false) => {
+      if (args[0] === "deploy") published = true;
+      if (args[1] !== "execute") return "";
+      const sql = args[args.indexOf("--command") + 1]!;
+      if (!json) { db.exec(sql); return ""; }
+      const result = db.prepare(sql).get();
+      return JSON.stringify([{ success: true, results: [result] }, { success: true, results: [{ program: expectedTrigger }] }]);
+    };
+    if (index === "valid") deploy(run);
+    else expect(() => deploy(run)).toThrow(/idx_oauth_tokens_family_live/);
+    expect(published).toBe(index === "valid");
+  } finally { db.close(); }
+});
