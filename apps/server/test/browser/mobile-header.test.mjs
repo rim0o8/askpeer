@@ -5,7 +5,7 @@ import test from "node:test";
 import { chromium } from "playwright-core";
 import { createAskpeerApp } from "../../dist/index.js";
 
-test("the mobile demo header keeps its sound label on one line inside the bar", async () => {
+test("mobile landing fits the viewport and keeps the sound label on one line", async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
@@ -14,6 +14,14 @@ test("the mobile demo header keeps its sound label on one line inside the bar", 
     await page.setContent(html);
     for (let width = 320; width <= 640; width++) {
       await page.setViewportSize({ width, height: 800 });
+      const layout = await page.evaluate(() => ({
+        page: document.documentElement.scrollWidth,
+        command: document.querySelector(".cmd-line").scrollWidth - document.querySelector(".cmd-line").clientWidth,
+        tools: document.querySelector(".tools-grid").scrollWidth - document.querySelector(".tools-grid").clientWidth,
+      }));
+      assert.equal(layout.page, width, "document width at " + width);
+      assert.equal(layout.command, 0, "command overflow at " + width);
+      assert.equal(layout.tools, 0, "tool grid overflow at " + width);
       const label = page.locator("#video-mute-top-label");
       const metrics = await label.evaluate(span => {
         const range = document.createRange();
