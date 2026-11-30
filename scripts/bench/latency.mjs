@@ -38,12 +38,20 @@ try {
     code_challenge: "a".repeat(43), code_challenge_method: "S256",
   });
   const { token } = await json("/api/v1/auth/github", { githubToken: "synthetic" });
-  const rpc = (method, params = {}) => json("/mcp", { jsonrpc: "2.0", id: 1, method, params },
-    { Authorization: "Bearer " + token });
-  const tool = (name, args) => rpc("tools/call", { name, arguments: args });
+  const rpc = (method, params = {}, caller = token) => json("/mcp", { jsonrpc: "2.0", id: 1, method, params },
+    { Authorization: "Bearer " + caller });
+  const tool = (name, args, caller) => rpc("tools/call", { name, arguments: args }, caller);
   const room = await tool("session", { action: "create", name: "Benchmark room" });
   const code = room.result.structuredContent.code;
   assert.match(code, /^\d{3}-\d{3}$/);
+  const second = await json("/api/v1/auth/github", { githubToken: "second" });
+  await tool("session", { action: "join", code }, second.token);
+  await tool("share", { title: "Parser", summary: "The parser uses JSON lines.",
+    decisions: ["Use JSON lines for the parser"], branch: "main" });
+  async function ask() {
+    const data = await tool("ask", { question: "What format does the parser use?" }, second.token);
+    assert.equal(data.result.structuredContent.needs_human, false);
+  }
   console.log("| Local API | Median ms (min–max) |\n|---|---:|");
   for (const [name, request] of [
     ["GET /healthz", () => json("/healthz")],
@@ -51,6 +59,7 @@ try {
     ["POST /oauth/register", register],
     ["MCP tools/list", () => rpc("tools/list")],
     ["MCP peers", () => tool("peers", {})],
+    ["MCP grounded ask", ask],
   ]) {
     await request();
     const samples = [];
@@ -63,25 +72,34 @@ try {
   }
   browser = await chromium.launch();
   console.log("\nChromium %s, 1280 × 800\n", browser.version());
-  console.log("| Screen | Document TTFB ms | FCP ms |\n|---|---:|---:|");
+  console.log("| Screen | Document TTFB ms | FCP ms | LCP through load + 500 ms |\n|---|---:|---:|---:|");
   for (const [name, path] of [["Landing", "/"], ["OAuth consent", authorize], ["Join active room", "/join/" + code]]) {
-    const ttfb = [], fcp = [];
+    const ttfb = [], fcp = [], lcp = [];
     for (let i = 0; i < 5; i++) {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: "block" });
       await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
       const page = await context.newPage();
+      await page.addInitScript(() => {
+        new PerformanceObserver(list => {
+          window.benchLcp = list.getEntries().at(-1).startTime;
+        }).observe({ type: "largest-contentful-paint", buffered: true });
+      });
       const response = await page.goto(origin + path);
+      await page.waitForTimeout(500);
       assert.equal(response.status(), 200);
       await page.waitForFunction(() => performance.getEntriesByName("first-contentful-paint").length > 0);
       const metrics = await page.evaluate(() => [
         performance.getEntriesByType("navigation")[0].responseStart,
         performance.getEntriesByName("first-contentful-paint")[0].startTime,
+        window.benchLcp,
       ]);
       ttfb.push(metrics[0]);
       fcp.push(metrics[1]);
+      assert.ok(metrics[2] > 0);
+      lcp.push(metrics[2]);
       await context.close();
     }
-    console.log("| %s | %s | %s |", name, summary(ttfb), summary(fcp));
+    console.log("| %s | %s | %s | %s |", name, summary(ttfb), summary(fcp), summary(lcp));
   }
 } finally {
   try { await browser?.close(); } finally { server.kill(); }
