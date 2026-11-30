@@ -344,8 +344,12 @@ export function renderLandingHtml(opts: {
       min-width: 72px;
       text-align: right;
     }
+    @media (max-width: 420px) {
+      .setup-body { flex-direction: column; align-items: stretch; }
+      .copy-btn { align-self: flex-end; }
+    }
     @media (max-width: 640px) {
-      .cmd-code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+      .cmd-code { white-space: normal; word-break: keep-all; min-width: 0; }
       .video-bar { padding: 8px 12px; flex-wrap: nowrap; }
       .video-bar .win-dots { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .video-meta-res { display: none; }

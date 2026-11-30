@@ -12,6 +12,21 @@ test("mobile landing fits the viewport and keeps the sound label on one line", a
     const html = await (await createAskpeerApp().request("http://localhost/")).text();
     await page.route("**/*", route => route.abort());
     await page.setContent(html);
+    await page.setViewportSize({ width: 320, height: 800 });
+    for (const tab of ["claude", "cursor", "codex", "http", "agent"]) {
+      await page.locator("#tab-" + tab).click();
+      const split = await page.locator("#cmd-code").evaluate(code => {
+        const text = code.firstChild;
+        return [...text.textContent.matchAll(/\S+/g)].filter(match => {
+          const range = document.createRange();
+          range.setStart(text, match.index);
+          range.setEnd(text, match.index + match[0].length);
+          return range.getClientRects().length > 1;
+        }).map(match => match[0]);
+      });
+      assert.deepEqual(split, [], tab + " command splits a token at 320px");
+    }
+    await page.locator("#tab-claude").click();
     for (let width = 320; width <= 640; width++) {
       await page.setViewportSize({ width, height: 800 });
       const layout = await page.evaluate(() => ({
