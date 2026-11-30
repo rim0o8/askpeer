@@ -151,17 +151,55 @@ function redactQuotedAssignments(text: string): string {
   return parts.join("");
 }
 
+// The historical inline rule requires one uppercase letter before the
+// sensitive substring. Test that suffix on a complete key to avoid rescans.
+const legacyInlineKey = /SECRET|TOKEN|PASS|PWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|CREDENTIAL|SESSION_KEY|ENCRYPTION_KEY|WEBHOOK_SECRET/;
+
+function redactInlineAssignments(text: string, policy: "legacy" | "extended"): string {
+  const keys = /\b([A-Z][A-Z0-9_]*)(\s*=\s*)/g;
+  const value = /(['"]?)(?!\[REDACTED\])([^\s'"`,;)]+)\1/y;
+  const parts: string[] = [];
+  let copied = 0;
+  for (let key; (key = keys.exec(text));) {
+    const name = key[1]!;
+    const sensitive = policy === "legacy" ? legacyInlineKey.test(name.slice(1)) : SENSITIVE_KEY_PATTERN.test(name);
+    if (!sensitive) continue;
+    value.lastIndex = keys.lastIndex;
+    const match = value.exec(text);
+    if (!match || SAFE_TRIVIAL_VALUES.test(match[2]!) || /^\$\{[A-Z0-9_]+\}$/.test(match[2]!)) continue;
+    parts.push(text.slice(copied, keys.lastIndex), match[1]!, REDACTED, match[1]!);
+    copied = keys.lastIndex = value.lastIndex;
+  }
+  return parts.length ? parts.join("") + text.slice(copied) : text;
+}
+
 export function redactWithPolicy(input: string, policy: "cli" | "server"): string {
   if (!input) return input;
   let text = input;
 
+  // Scan delimiters once. An incomplete private key is sensitive through EOF.
+  const delimiters = /-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----/g;
+  let start = -1;
+  let copied = 0;
+  const segments: string[] = [];
+  for (const match of text.matchAll(delimiters)) {
+    if (match[1] === "BEGIN" && start < 0) {
+      start = match.index!;
+    } else if (match[1] === "END" && start >= 0) {
+      segments.push(text.slice(copied, start), REDACTED);
+      copied = match.index! + match[0].length;
+      start = -1;
+    }
+  }
+  if (start >= 0) segments.push(text.slice(copied, start), REDACTED);
+  else if (segments.length) segments.push(text.slice(copied));
+  if (segments.length) text = segments.join("");
   text = text.replace(
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    REDACTED,
-  );
-  text = text.replace(
-    /\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)(?:[^:@/\s'"]+:[^@/\s'"]+|:[A-Za-z0-9._~%!$&'()*+,;=-]+)@/g,
-    `$1${REDACTED}@`,
+    /(?<![a-zA-Z0-9+.-])([a-zA-Z0-9+.-]+)(:\/\/)(?:[^:@/\s'"]+:[^@/\s'"]+|:[A-Za-z0-9._~%!$&'()*+,;=-]+)@/g,
+    (full, run: string, separator: string, offset: number) => {
+      const validStart = (/^[a-z]/i.test(run) && text[offset - 1] !== "_") || /[.+-][a-z]/i.test(run);
+      return validStart ? run + separator + REDACTED + "@" : full;
+    },
   );
   text = text.replace(
     /([?&](?:api_key|apikey|access_token|refresh_token|auth_token|token|secret|password|client_secret|sig|signature)=)([^&\s'"]+)/gi,
@@ -171,10 +209,20 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
     /\b(Bearer|Basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/gi,
     `$1 ${REDACTED}`,
   );
-  text = text.replace(
-    /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-    REDACTED,
-  );
+  // Visit each dotted header run once, including JWTs introduced by a dash.
+  const headers = /(?<![A-Za-z0-9_-])[A-Za-z0-9_-]+(?=\.)/g;
+  const suffix = /\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/y;
+  const jwtParts: string[] = [];
+  let jwtEnd = 0;
+  for (let run; (run = headers.exec(text));) {
+    const start = run[0].search(/\beyJ(?=[A-Za-z0-9_-]{8})/);
+    if (start < 0) continue;
+    suffix.lastIndex = headers.lastIndex;
+    if (!suffix.test(text)) continue;
+    jwtParts.push(text.slice(jwtEnd, run.index + start), REDACTED);
+    jwtEnd = headers.lastIndex = suffix.lastIndex;
+  }
+  if (jwtParts.length) text = jwtParts.join("") + text.slice(jwtEnd);
 
   const knownTokenPatterns: RegExp[] = [
     /\bsk-ant-[A-Za-z0-9_-]{10,}\b/g,
@@ -200,9 +248,13 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
   );
   text = redactQuotedAssignments(text);
   text = text.replace(
-    /^(\s*(?:export\s+)?)([A-Z][A-Z0-9_]{1,})(\s*=\s*)(['"]?)([^\r\n#]+?)\4(\s*(?:#.*)?)$/gm,
-    (full, prefix: string, key: string, eq: string, quote: string, rawVal: string, trailing: string) => {
-      const trimmedVal = rawVal.trim();
+    /^([^\S\r\n\u2028\u2029]*(?:export\s+)?)([A-Z][A-Z0-9_]+)(\s*=\s*)([^\r\n#]*)(#.*)?$/gm,
+    (full, prefix: string, key: string, eq: string, value: string, comment = "") => {
+      const trimmed = value.trimEnd();
+      const trailing = value.slice(trimmed.length) + comment;
+      const first = trimmed[0];
+      const quote = (first === "'" || first === '"') && trimmed.endsWith(first) ? first : "";
+      const trimmedVal = (quote ? trimmed.slice(1, -1) : trimmed).trim();
       if (!trimmedVal || trimmedVal === REDACTED || trimmedVal.includes(REDACTED)) {
         return full;
       }
@@ -219,24 +271,15 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
       return `${prefix}${key}${eq}${quote}${REDACTED}${quote}${trailing}`;
     },
   );
-  if (policy === "server") {
-    // Inline .env assignments inside prose (e.g. "configured DATABASE_SECRET=mySecret123 in prod")
-    text = text.replace(
-      /\b([A-Z][A-Z0-9_]*?(?:SECRET|TOKEN|PASS|PASSWORD|PWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|CREDENTIAL|SESSION_KEY|ENCRYPTION_KEY|WEBHOOK_SECRET)[A-Z0-9_]*)(\s*=\s*)(['"]?)(?!\[REDACTED\])([^\s'"`,;)]+)\3/g,
-      (_full, key: string, eq: string, quote: string, val: string) => {
-        if (SAFE_TRIVIAL_VALUES.test(val) || /^\$\{[A-Z0-9_]+\}$/.test(val)) {
-          return `${key}${eq}${quote}${val}${quote}`;
-        }
-        return `${key}${eq}${quote}${REDACTED}${quote}`;
-      },
-    );
-  }
+  // Preserve the legacy grouping before any broader key can split an
+  // entropy candidate or consume the introducer of a nested assignment.
+  if (policy === "server") text = redactInlineAssignments(text, "legacy");
   text = text.replace(
     /(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/=_-]{24,})(?![A-Za-z0-9+/=_-])/g,
     (match) => (isHighEntropySecret(match) ? REDACTED : match),
   );
 
-  return text;
+  return policy === "server" ? redactInlineAssignments(text, "extended") : text;
 }
 
 export function redactNested<T>(value: T, policy: "cli" | "server"): T {

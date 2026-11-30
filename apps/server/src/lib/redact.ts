@@ -8,19 +8,25 @@ export function redactServerDeep<T>(value: T): T {
   return redactNested(value, "server");
 }
 
-const fieldLimit = 65536;
+const fieldLimit = 65_536;
+const totalLimit = 262_144;
 const encoder = new TextEncoder();
-export const fieldLimitError = "Each text field must be at most 65536 UTF-8 bytes.";
 
-export function exceedsFieldLimit(input: unknown): boolean {
-  const pending = [input];
+export function textLimitError(input: unknown): string | null {
+  let total = 0;
+  const pending = [{ value: input, field: "request" }];
   while (pending.length) {
-    const item = pending.pop();
-    if (typeof item === "string") {
-      if (item.length > fieldLimit || (item.length > fieldLimit / 3 && encoder.encode(item).length > fieldLimit)) return true;
-    } else if (item && typeof item === "object") {
-      for (const value of Object.values(item)) pending.push(value);
+    const { value, field } = pending.pop()!;
+    if (typeof value === "string") {
+      const bytes = value.length > fieldLimit ? Infinity : encoder.encode(value).length;
+      if (bytes > fieldLimit) return `${field} exceeds ${fieldLimit} UTF-8 bytes.`;
+      total += bytes;
+      if (total > totalLimit) return `Total request text exceeds ${totalLimit} UTF-8 bytes at ${field}.`;
+    } else if (value && typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) {
+        pending.push({ value: child, field: Array.isArray(value) ? `${field}[${key}]` : key.slice(0, 80) });
+      }
     }
   }
-  return false;
+  return null;
 }
