@@ -46,11 +46,10 @@ try {
     for (const suite of JSON.parse(readFileSync(output)).testResults) {
       for (const test of suite.assertionResults) {
         if (test.status !== "passed") throw Error("Incomplete test: " + test.title);
-        // Classify at the outermost exercised boundary; parser and filesystem
-        // fixtures are integrations even when the test also checks pure logic.
+        // Classify each case by its outermost exercised boundary.
         const title = test.title;
-        if (/executes every code path|bundles a zero-Node|writes 0600/.test(title)) counts[2]++;
-        else if (/redact\.test\.ts$/.test(suite.name) || /normalizes SSH|scrubs inline|supports GeminiFlashFetchProvider/.test(title)) counts[0]++;
+        if (/executes every code path|serves valid POSIX|bundles a zero-Node|writes 0600|offline or npx path|standalone source/.test(title)) counts[2]++;
+        else if (/redact\.test\.ts$/.test(suite.name) || /^parses |normalizes SSH|scrubs inline|supports GeminiFlashFetchProvider|preserves fetch receiver/.test(title)) counts[0]++;
         else counts[1]++;
       }
     }
