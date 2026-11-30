@@ -1,3 +1,4 @@
+import { predecessorTrigger } from "./refresh-schema.js";
 import {
   generateRandomHexSecret,
   mintPairingCode,
@@ -1760,7 +1761,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
          SET family_id = COALESCE(family_id, access_token_hash),
              access_token_hash = ?, refresh_token_hash = ?, access_expires_at = ?,
              refresh_expires_at = ?, created_at = ?, last_used_at = ?
-         WHERE refresh_token_hash = ? AND revoked = 0
+         WHERE refresh_token_hash = ? AND revoked = 0 AND ${predecessorTrigger}
            AND (refresh_expires_at IS NULL OR refresh_expires_at > ?)
            AND (? IS NULL OR client_id = ?)
          RETURNING *`,

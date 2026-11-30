@@ -1,3 +1,4 @@
+import { refreshSchemaQuery } from "./lib/refresh-schema.js";
 import { Hono } from "hono";
 import { z } from "zod";
 import {
@@ -260,6 +261,20 @@ export function createAskpeerApp(options?: CreateAskpeerAppOptions) {
   app.get("/healthz", (c) =>
     c.json({ ok: true, service: "askpeer", version: "0.2.0" }),
   );
+
+  app.get("/readyz", async (c) => {
+    const db = resolveEnv(c.env).DB;
+    if (db) {
+      try {
+        const schema = await db.prepare(refreshSchemaQuery).first<{ ready: number }>();
+        if (schema?.ready === 1) return c.json({ ready: true });
+      } catch {
+        // An unavailable database or missing column also prevents safe rotation.
+      }
+      return c.json({ ready: false, error: "Check D1 connectivity and migration 0003 (family_id and oauth_refresh_predecessor)." }, 503);
+    }
+    return c.json({ ready: true });
+  });
 
   // SVG favicon
   app.get("/icon.svg", () => {

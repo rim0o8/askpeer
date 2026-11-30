@@ -759,6 +759,13 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
         ASKPEER_BASE_URL: "https://askpeer.dev",
       };
 
+      const ready = () => app.fetch(new Request("http://localhost/readyz"), workerEnv);
+      const trigger = sqlite.prepare("SELECT sql FROM sqlite_master WHERE name='oauth_refresh_predecessor'").get()!;
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
+      expect((await ready()).status).toBe(503);
+      sqlite.exec(String(trigger.sql));
+      expect((await ready()).status).toBe(200);
+
       // Verify v0.1 CLI token login & sync work 100% on migrated D1
       const v01Auth = await app.fetch(
         new Request("https://askpeer.dev/api/v1/auth/github", {
@@ -1222,6 +1229,9 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       // both the replacement and its predecessor marker roll back together.
       sqlite.exec(`CREATE TRIGGER fail_tombstone BEFORE INSERT ON oauth_tokens WHEN NEW.revoked = 1
         BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`);
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
+      expect(await db.rotateOAuthRefreshToken(rotation)).toBeNull();
+      sqlite.exec(String(trigger.sql));
       await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow(/synthetic write failure/);
       expect(sqlite.prepare("SELECT revoked FROM oauth_tokens WHERE access_token_hash = ?").get("fixture-access-1")).toEqual({ revoked: 0 });
       expect(sqlite.prepare("SELECT revoked FROM oauth_tokens WHERE access_token_hash = ?").get("fixture-access-2")).toBeUndefined();

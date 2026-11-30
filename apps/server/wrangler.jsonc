@@ -10,6 +10,7 @@
   "d1_databases": [
     {
       "binding": "DB",
+      "migrations_dir": "db/migrations",
       "database_name": "askpeer-db",
       "database_id": "575dbd41-a2b0-4013-85c2-e9bb3e64ab48"
     }
