@@ -47,9 +47,9 @@ function tryServeLocalMedia(request: Request): Response | null {
   if (rangeHeader && rangeHeader.startsWith("bytes=")) {
     const [rawStart, rawEnd] = rangeHeader.slice(6).split("-");
     const total = stat.size;
-    const start = rawStart ? Number.parseInt(rawStart, 10) : 0;
-    const end = rawEnd ? Math.min(Number.parseInt(rawEnd, 10), total - 1) : total - 1;
-    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+    const start = rawStart ? Number.parseInt(rawStart, 10) : Math.max(0, total - Number(rawEnd));
+    const end = rawStart && rawEnd ? Math.min(Number.parseInt(rawEnd, 10), total - 1) : total - 1;
+    if ((!rawStart && !/^\d+$/.test(rawEnd ?? "")) || Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
       return new Response(null, {
         status: 416,
         headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
