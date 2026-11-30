@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS oauth_auth_codes (
 CREATE TABLE IF NOT EXISTS oauth_tokens (
   access_token_hash TEXT PRIMARY KEY,
   refresh_token_hash TEXT UNIQUE,
+  family_id TEXT,
   client_id TEXT NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   scope TEXT NOT NULL DEFAULT 'mcp:tools',
@@ -218,3 +219,18 @@ CREATE INDEX IF NOT EXISTS idx_peer_session_members_user ON peer_session_members
 CREATE INDEX IF NOT EXISTS idx_peer_checkpoints_session ON peer_checkpoints (session_id, user_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_peer_checkpoints_repo ON peer_checkpoints (repo, user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_family_live ON oauth_tokens(family_id) WHERE revoked = 0;
+
+-- SQLite executes this with the replacement UPDATE, including rollback.
+CREATE TRIGGER IF NOT EXISTS oauth_refresh_predecessor AFTER UPDATE OF access_token_hash ON oauth_tokens
+WHEN OLD.refresh_token_hash IS NOT NULL
+BEGIN
+  INSERT INTO oauth_tokens (
+    access_token_hash, refresh_token_hash, family_id, client_id, user_id, scope, resource,
+    access_expires_at, refresh_expires_at, revoked, created_at, last_used_at
+  ) VALUES (
+    OLD.access_token_hash, OLD.refresh_token_hash, NEW.family_id, OLD.client_id, OLD.user_id,
+    OLD.scope, OLD.resource, OLD.access_expires_at, OLD.refresh_expires_at, 1, OLD.created_at, OLD.last_used_at
+  );
+END;

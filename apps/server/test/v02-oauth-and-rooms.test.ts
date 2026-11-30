@@ -21,6 +21,7 @@ import {
 import { redactServerText } from "../src/lib/redact.js";
 import {
   D1SqliteStorageAdapter,
+  InMemoryStorageAdapter,
   type D1DatabaseLike,
   type D1PreparedStatementLike,
 } from "../src/lib/storage.js";
@@ -722,15 +723,8 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
         __dirname,
         "../db/migrations/0002_v0_2_oauth_and_rooms.sql",
       );
-      const migrationSql = fs
-        .readFileSync(migrationPath, "utf8")
-        .replace(/^\s*--.*$/gm, "");
-      for (const stmt of migrationSql
-        .split(";")
-        .map((s) => s.trim())
-        .filter(Boolean)) {
-        sqlite.exec(`${stmt};`);
-      }
+      sqlite.exec(fs.readFileSync(migrationPath, "utf8"));
+      sqlite.exec(fs.readFileSync(path.resolve(__dirname, "../db/migrations/0003_refresh_family.sql"), "utf8"));
 
       const d1Mock = createSqliteD1Mock(sqlite, async () => {
         d1Trips++;
@@ -764,6 +758,27 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
         PEER_ROOM: doHarness.namespace,
         ASKPEER_BASE_URL: "https://askpeer.dev",
       };
+
+      const ready = () => app.fetch(new Request("http://localhost/readyz"), workerEnv);
+      const trigger = sqlite.prepare("SELECT sql FROM sqlite_master WHERE name='oauth_refresh_predecessor'").get()!;
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
+      expect((await ready()).status).toBe(503);
+      const blockedRefresh = await app.fetch(new Request("http://localhost/oauth/token", { method: "POST",
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: "fixture" }) }), workerEnv);
+      expect(blockedRefresh.status).toBe(503);
+      expect(await blockedRefresh.json()).toMatchObject({ error: "temporarily_unavailable" });
+      expect((await app.fetch(new Request("http://localhost/mcp"), workerEnv)).status).toBe(503);
+      sqlite.exec("CREATE TRIGGER oauth_refresh_predecessor AFTER UPDATE ON oauth_tokens BEGIN SELECT 1; END");
+      expect((await ready()).status).toBe(503);
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
+      sqlite.exec(String(trigger.sql));
+      expect((await ready()).status).toBe(200);
+      // SQLite permits installing the expected trigger on a table lacking the column.
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor; DROP INDEX idx_oauth_tokens_family_live; ALTER TABLE oauth_tokens DROP COLUMN family_id");
+      sqlite.exec(String(trigger.sql));
+      expect((await ready()).status).toBe(503);
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
+      sqlite.exec(fs.readFileSync(path.resolve(__dirname, "../db/migrations/0003_refresh_family.sql"), "utf8"));
 
       // Verify v0.1 CLI token login & sync work 100% on migrated D1
       const v01Auth = await app.fetch(
@@ -1207,30 +1222,67 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
           }
         }
 
-        // The refresh adapter also has two dependent writes. Interrupt only
-        // the synthetic successor insert, then observe the state on retry.
-        const db = new D1SqliteStorageAdapter(d1Mock);
-        const member = (await db.listPeerSessionMembers(sessionId))[0]!;
-        const expiry = "2100-01-01T00:00:00.000Z";
-        await db.createOAuthTokenPair({
-          accessTokenHash: "fixture-access-1", refreshTokenHash: "fixture-refresh-1",
-          clientId, userId: member.userId, scope: "mcp:tools", resource: null,
-          accessExpiresAt: expiry, refreshExpiresAt: expiry,
-        });
-        const rotation = {
-          oldRefreshTokenHash: "fixture-refresh-1", newAccessTokenHash: "fixture-access-2",
-          newRefreshTokenHash: "fixture-refresh-2", accessExpiresAt: expiry, refreshExpiresAt: expiry,
-        };
-        sqlite.exec(`CREATE TRIGGER fail_successor BEFORE INSERT ON oauth_tokens
-          WHEN NEW.access_token_hash = 'fixture-access-2'
-          BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END`);
-        await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow(/synthetic insert failure/);
-        sqlite.exec("DROP TRIGGER fail_successor");
-        const retry = await db.rotateOAuthRefreshToken(rotation);
-        const rows = sqlite.prepare(`SELECT revoked FROM oauth_tokens
-          WHERE access_token_hash IN ('fixture-access-1', 'fixture-access-2') ORDER BY access_token_hash`).all();
-        console.log("Interrupted rotation", { retrySucceeded: Boolean(retry), rows });
 
+      }
+
+      // The refresh adapter also has two dependent writes. Interrupt only
+      // the synthetic successor insert, then observe the state on retry.
+      const db = new D1SqliteStorageAdapter(d1Mock);
+      const member = (await db.listPeerSessionMembers(sessionId))[0]!;
+      const expiry = "2100-01-01T00:00:00.000Z";
+      await db.createOAuthTokenPair({
+        accessTokenHash: "fixture-access-1", refreshTokenHash: "fixture-refresh-1",
+        clientId, userId: member.userId, scope: "mcp:tools", resource: null,
+        accessExpiresAt: expiry, refreshExpiresAt: expiry,
+      });
+      const rotation = {
+        oldRefreshTokenHash: "fixture-refresh-1", newAccessTokenHash: "fixture-access-2",
+        newRefreshTokenHash: "fixture-refresh-2", accessExpiresAt: expiry, refreshExpiresAt: expiry,
+      };
+      // Interrupt the trigger *after* the successor update, proving that
+      // both the replacement and its predecessor marker roll back together.
+      sqlite.exec(`CREATE TRIGGER fail_tombstone BEFORE INSERT ON oauth_tokens WHEN NEW.revoked = 1
+        BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`);
+      sqlite.exec("DROP TRIGGER oauth_refresh_predecessor");
+      await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow("schema unavailable");
+      sqlite.exec(String(trigger.sql));
+      await expect(db.rotateOAuthRefreshToken(rotation)).rejects.toThrow(/synthetic write failure/);
+      expect(sqlite.prepare("SELECT revoked FROM oauth_tokens WHERE access_token_hash = ?").get("fixture-access-1")).toEqual({ revoked: 0 });
+      expect(sqlite.prepare("SELECT revoked FROM oauth_tokens WHERE access_token_hash = ?").get("fixture-access-2")).toBeUndefined();
+      sqlite.exec("DROP TRIGGER fail_tombstone");
+      expect(await db.rotateOAuthRefreshToken({ ...rotation, clientId: "another-fixture-client" })).toBeNull();
+      const competing = { ...rotation, newAccessTokenHash: "fixture-access-3", newRefreshTokenHash: "fixture-refresh-3" };
+      const winners = (await Promise.all([db.rotateOAuthRefreshToken(rotation), db.rotateOAuthRefreshToken(competing)])).filter(Boolean);
+      expect(winners).toHaveLength(1);
+      expect(winners[0]?.userId).toBe(member.userId);
+      expect(await db.getUserByAccessTokenHash("fixture-access-1")).toBeNull();
+      expect(await db.getUserByAccessTokenHash(winners[0]!.accessTokenHash)).toBeNull();
+      expect(await db.rotateOAuthRefreshToken(rotation)).toBeNull();
+
+      for (const adapter of [db, new InMemoryStorageAdapter()]) {
+        const owner = await adapter.upsertUser({ githubId: 239, githubLogin: "rotation-fixture",
+          displayName: null, avatarUrl: null, encryptedGithubToken: "" });
+        for (const id of ["alpha", "other"]) {
+          await adapter.createOAuthTokenPair({ accessTokenHash: id, refreshTokenHash: id + "-refresh",
+            clientId, userId: owner.id, scope: "mcp:tools", resource: null, accessExpiresAt: expiry, refreshExpiresAt: expiry });
+        }
+        const rotate = (old: string, next: string, client = clientId) => adapter.rotateOAuthRefreshToken({
+          oldRefreshTokenHash: old + "-refresh", newAccessTokenHash: next, newRefreshTokenHash: next + "-refresh",
+          accessExpiresAt: expiry, refreshExpiresAt: expiry, clientId: client,
+        });
+        await adapter.createOAuthTokenPair({ accessTokenHash: "expired-refresh-access", refreshTokenHash: "expired-refresh",
+          clientId, userId: owner.id, scope: "mcp:tools", resource: null,
+          accessExpiresAt: expiry, refreshExpiresAt: "2000-01-01T00:00:00.000Z" });
+        expect(await rotate("expired", "unused")).toBeNull();
+        expect((await adapter.getUserByAccessTokenHash("expired-refresh-access"))?.id).toBe(owner.id);
+        expect(await rotate("alpha", "beta")).toBeTruthy();
+        expect(await rotate("beta", "gamma")).toBeTruthy();
+        expect(await rotate("alpha", "unused", "another-client")).toBeNull();
+        expect((await adapter.getUserByAccessTokenHash("gamma"))?.id).toBe(owner.id);
+        expect(await rotate("alpha", "unused")).toBeNull();
+        expect(await adapter.getUserByAccessTokenHash("gamma")).toBeNull();
+        expect(await rotate("gamma", "unused")).toBeNull();
+        expect((await adapter.getUserByAccessTokenHash("other"))?.id).toBe(owner.id);
       }
 
       // 11. Session list + leave + PeerRoomDO destroy when empty + DELETE /mcp session termination
