@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -70,6 +70,45 @@ it("selects the offline or npx path and preserves argv for every installer fixtu
             expect(() => readFileSync(log)).toThrow(/ENOENT/);
           }
         }
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("installs standalone source and prebuilt archives regardless of archive root name", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "askpeer-archive-property-"));
+  try {
+    const cliModules = path.resolve(__dirname, "../../../packages/cli/node_modules");
+    const bin = path.join(dir, "stubs");
+    mkdirSync(bin);
+    // Only dependency installation is doubled. The compiler, archive, shell,
+    // generated executable, stream redirection and cleanup are real.
+    writeFileSync(path.join(bin, "npm"), '#!/bin/sh\n[ "$1" = install ] || exit 31\nln -s "$FIXTURE_MODULES" node_modules\n', { mode: 0o755 });
+    for (const root of ["askpeer-main", "source with spaces"]) {
+      for (const prebuilt of [false, true]) {
+        const stage = mkdtempSync(path.join(dir, "stage-"));
+        const cli = path.join(stage, root, "packages/cli");
+        for (const sub of ["src", "bin", "dist"]) mkdirSync(path.join(cli, sub), { recursive: true });
+        writeFileSync(path.join(cli, "package.json"), JSON.stringify({ type: "module" }));
+        writeFileSync(path.join(cli, "tsconfig.json"), '{"extends":"../../tsconfig.base.json"}');
+        writeFileSync(path.join(cli, "bin/askpeer.js"), 'import "../dist/cli.js";');
+        const entry = 'console.log(JSON.stringify(process.argv.slice(2)));';
+        writeFileSync(path.join(cli, "src/cli.ts"), entry);
+        writeFileSync(path.join(cli, "src/index.ts"), "export const fixture = true;");
+        if (prebuilt) writeFileSync(path.join(cli, "dist/cli.js"), entry);
+        const archive = path.join(stage, "fixture.tgz");
+        execFileSync("tar", ["-czf", archive, "-C", stage, root]);
+        const result = spawnSync("/bin/sh", ["-s", "--", "--label", root], {
+          input: renderInstallSh("https://askpeer.dev"), encoding: "utf8",
+          env: { PATH: bin + ":" + process.env.PATH, HOME: stage, ASKPEER_SKIP_NPX: "1",
+            ASKPEER_TARBALL_URL: "file://" + archive, FIXTURE_MODULES: cliModules },
+        });
+        expect(result.status, JSON.stringify({ root, prebuilt, stderr: result.stderr })).toBe(0);
+        expect(result.stderr).toBe("");
+        expect(result.stdout.includes("Building askpeer CLI")).toBe(!prebuilt);
+        expect(result.stdout).toContain(JSON.stringify(["init", "--label", root]));
       }
     }
   } finally {
