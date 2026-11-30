@@ -151,6 +151,28 @@ function redactQuotedAssignments(text: string): string {
   return parts.join("");
 }
 
+// The historical inline rule requires one uppercase letter before the
+// sensitive substring. Test that suffix on a complete key to avoid rescans.
+const legacyInlineKey = /SECRET|TOKEN|PASS|PWD|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY|CLIENT_SECRET|CREDENTIAL|SESSION_KEY|ENCRYPTION_KEY|WEBHOOK_SECRET/;
+
+function redactInlineAssignments(text: string, policy: "legacy" | "extended"): string {
+  const keys = /\b([A-Z][A-Z0-9_]*)(\s*=\s*)/g;
+  const value = /(['"]?)(?!\[REDACTED\])([^\s'"`,;)]+)\1/y;
+  const parts: string[] = [];
+  let copied = 0;
+  for (let key; (key = keys.exec(text));) {
+    const name = key[1]!;
+    const sensitive = policy === "legacy" ? legacyInlineKey.test(name.slice(1)) : SENSITIVE_KEY_PATTERN.test(name);
+    if (!sensitive) continue;
+    value.lastIndex = keys.lastIndex;
+    const match = value.exec(text);
+    if (!match || SAFE_TRIVIAL_VALUES.test(match[2]!) || /^\$\{[A-Z0-9_]+\}$/.test(match[2]!)) continue;
+    parts.push(text.slice(copied, keys.lastIndex), match[1]!, REDACTED, match[1]!);
+    copied = keys.lastIndex = value.lastIndex;
+  }
+  return parts.length ? parts.join("") + text.slice(copied) : text;
+}
+
 export function redactWithPolicy(input: string, policy: "cli" | "server"): string {
   if (!input) return input;
   let text = input;
@@ -249,28 +271,15 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
       return `${prefix}${key}${eq}${quote}${REDACTED}${quote}${trailing}`;
     },
   );
-  if (policy === "server") {
-    // Inline .env assignments inside prose (e.g. "configured DATABASE_SECRET=mySecret123 in prod")
-    const keys = /\b([A-Z][A-Z0-9_]*)(\s*=\s*)/g;
-    const value = /(['"]?)(?!\[REDACTED\])([^\s'"`,;)]+)\1/y;
-    const parts: string[] = [];
-    let copied = 0;
-    for (let key; (key = keys.exec(text));) {
-      if (!SENSITIVE_KEY_PATTERN.test(key[1]!)) continue;
-      value.lastIndex = keys.lastIndex;
-      const match = value.exec(text);
-      if (!match || SAFE_TRIVIAL_VALUES.test(match[2]!) || /^\$\{[A-Z0-9_]+\}$/.test(match[2]!)) continue;
-      parts.push(text.slice(copied, keys.lastIndex), match[1]!, REDACTED, match[1]!);
-      copied = keys.lastIndex = value.lastIndex;
-    }
-    if (parts.length) text = parts.join("") + text.slice(copied);
-  }
+  // Preserve the legacy grouping before any broader key can split an
+  // entropy candidate or consume the introducer of a nested assignment.
+  if (policy === "server") text = redactInlineAssignments(text, "legacy");
   text = text.replace(
     /(?<![A-Za-z0-9+/=_-])([A-Za-z0-9+/=_-]{24,})(?![A-Za-z0-9+/=_-])/g,
     (match) => (isHighEntropySecret(match) ? REDACTED : match),
   );
 
-  return text;
+  return policy === "server" ? redactInlineAssignments(text, "extended") : text;
 }
 
 export function redactNested<T>(value: T, policy: "cli" | "server"): T {
