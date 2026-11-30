@@ -79,3 +79,22 @@ it("shares the UTF-8 text allowance across items in a batch", async () => {
   expect(textLimitError(batch)).toBeNull();
   expect(textLimitError([...batch, { extra: "x" }])).toContain("262144");
 });
+
+it("scrubs a near-budget share within a bounded local CPU allowance", async () => {
+  const { InMemoryStorageAdapter } = await import("../src/lib/storage.js");
+  const { LocalPeerRoomNamespace } = await import("../src/lib/peer-room-do.js");
+  const { LocalGroundedTwinProvider } = await import("../src/lib/llm.js");
+  const { handleMcpRpcMessage } = await import("../src/lib/mcp.js");
+  const storage = new InMemoryStorageAdapter();
+  const caller = await storage.upsertUser({ githubId: 1, githubLogin: "fixture", displayName: null, avatarUrl: null, encryptedGithubToken: "" });
+  const room = await storage.createPeerSession({ creatorUserId: caller.id, name: "fixture" });
+  const ctx = { storage, caller, peerRoomNamespace: new LocalPeerRoomNamespace(), llm: new LocalGroundedTwinProvider(), baseUrl: "http://localhost" };
+  const field = "documented setting ".repeat(100).slice(0, 1820);
+  const args = { session_id: room.id, title: field, summary: field, branch: field,
+    decisions: Array(30).fill(field), open_questions: Array(30).fill(field), files: Array(80).fill(field) };
+  const before = process.cpuUsage();
+  const response = await handleMcpRpcMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "share", arguments: args } }, ctx);
+  const cpu = process.cpuUsage(before);
+  expect(response?.result).toMatchObject({ structuredContent: { ok: true } });
+  expect(cpu.user + cpu.system).toBeLessThan(500_000);
+});

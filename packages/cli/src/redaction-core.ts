@@ -156,7 +156,7 @@ export function redactWithPolicy(input: string, policy: "cli" | "server"): strin
   let text = input;
 
   // Scan delimiters once. An incomplete private key is sensitive through EOF.
-  const delimiters = /-----(BEGIN|END) [A-Z0-9 ]{0,64}PRIVATE KEY-----/g;
+  const delimiters = /-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----/g;
   let start = -1;
   let copied = 0;
   const segments: string[] = [];
