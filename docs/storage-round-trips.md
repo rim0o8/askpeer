@@ -33,3 +33,7 @@ The D1 transaction ends before the DO fetch. Each row below reports counts for o
 | After DO commits, before its response arrives | 1 / 1 | 2 / 2 |
 
 An idempotency key stable across client retries and durable projection replay are prerequisites for guaranteeing exactly one logical share across those boundaries. Retrying with the current fresh server-generated checkpoint ID cannot provide that guarantee. The profile also interrupts an OAuth refresh successor insert on SQLite. The old row is revoked, there are zero successor rows, and retry returns no token. Atomic rotation and room-owner creation need separate recovery changes. A 100× end-to-end claim would require representative remote latency and a way to eliminate nearly the entire existing request path.
+
+### Keyed room shares
+
+The interruption table records behavior before replay protection. Current room shares derive an operation ID from the room, authenticated user, caller’s latest checkpoint ID and canonical scrubbed fields. A consecutive identical payload reuses that latest checkpoint, even after an MCP reconnect. Returning to an older payload after an intervening change creates a new checkpoint. To create two distinct checkpoints with identical content, provide different explicit operation keys of up to 128 characters. Reusing an explicit key with different content returns an error. Lost-request and lost-response tests both end with one primary row, one search row and one projection.

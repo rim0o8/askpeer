@@ -295,6 +295,7 @@ export interface StorageAdapter {
   listUserPeerSessions(userId: string): Promise<UserPeerSessionSummary[]>;
 
   createPeerCheckpoint(input: {
+    id?: string;
     sessionId?: string | null;
     repo?: string | null;
     userId: string;
@@ -305,6 +306,7 @@ export interface StorageAdapter {
     files: string[];
     branch: string;
   }): Promise<PeerCheckpointRecord>;
+  latestRoomCheckpoint(sessionId: string, userId: string): Promise<PeerCheckpointRecord | null>;
   listPeerCheckpointsForSession(
     sessionId: string,
   ): Promise<PeerCheckpointRecord[]>;
@@ -379,6 +381,19 @@ export interface StorageAdapter {
 
 export function normalizeRepoSlug(repo: string): string {
   return repo.trim().replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").toLowerCase();
+}
+
+type CheckpointPayload = Pick<PeerCheckpointRecord, "title" | "summary" | "decisions" | "openQuestions" | "files" | "branch">;
+
+export function canonicalCheckpointPayload(cp: CheckpointPayload): string {
+  return JSON.stringify([cp.title, cp.summary, cp.decisions, cp.openQuestions, cp.files, cp.branch]);
+}
+
+function verifyCheckpointReplay(saved: PeerCheckpointRecord, requested: CheckpointPayload): PeerCheckpointRecord {
+  if (canonicalCheckpointPayload(saved) !== canonicalCheckpointPayload(requested)) {
+    throw new Error("Idempotency key already used with a different checkpoint payload.");
+  }
+  return saved;
 }
 
 export class InMemoryStorageAdapter implements StorageAdapter {
@@ -908,6 +923,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
   }
 
   async createPeerCheckpoint(input: {
+    id?: string;
     sessionId?: string | null;
     repo?: string | null;
     userId: string;
@@ -918,10 +934,14 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     files: string[];
     branch: string;
   }): Promise<PeerCheckpointRecord> {
+    if (input.id) {
+      const existing = this.checkpoints.find(cp => cp.id === input.id);
+      if (existing) return verifyCheckpointReplay(existing, input);
+    }
     const u = this.users.get(input.userId);
     const now = new Date().toISOString();
     const rec: PeerCheckpointRecord = {
-      id: randomId("cp"),
+      id: input.id ?? randomId("cp"),
       sessionId: input.sessionId ?? null,
       repo: input.repo ? normalizeRepoSlug(input.repo) : null,
       userId: input.userId,
@@ -938,6 +958,10 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     };
     this.checkpoints.unshift(rec);
     return rec;
+  }
+
+  async latestRoomCheckpoint(sessionId: string, userId: string): Promise<PeerCheckpointRecord | null> {
+    return this.checkpoints.find(cp => cp.sessionId === sessionId && cp.userId === userId) ?? null;
   }
 
   async listPeerCheckpointsForSession(
@@ -2059,6 +2083,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createPeerCheckpoint(input: {
+    id?: string;
     sessionId?: string | null;
     repo?: string | null;
     userId: string;
@@ -2069,18 +2094,19 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
     files: string[];
     branch: string;
   }): Promise<PeerCheckpointRecord> {
-    const id = randomId("cp");
+    const id = input.id ?? randomId("cp");
     const now = new Date().toISOString();
     const sessionId = input.sessionId ?? null;
     const repo = input.repo ? normalizeRepoSlug(input.repo) : null;
 
+    const resumable = input.id && !this.db.batch;
     const checkpoint = this.db
       .prepare(
         `INSERT INTO peer_checkpoints (
            id, session_id, repo, user_id, title, summary,
            decisions_json, open_questions_json, files_json, branch,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ${resumable ? "ON CONFLICT(id) DO NOTHING" : ""}`,
       )
       .bind(
         id,
@@ -2097,40 +2123,56 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
         now,
       );
 
+    // Without transactions the primary write may have succeeded previously.
+    // Rebuild derived entries from the first committed payload on every retry.
+    let saved: PeerCheckpointRecord | null = null;
+    if (resumable) {
+      await checkpoint.run();
+      saved = await this.getCheckpoint(id);
+      if (!saved) throw new Error("Checkpoint disappeared during share.");
+      verifyCheckpointReplay(saved, input);
+    }
+    const content = saved ?? input;
     const searchEntry = this.db
       .prepare(
         `INSERT INTO peer_checkpoints_fts (
            checkpoint_id, session_id, repo, user_id,
            title, summary, decisions_text, open_questions_text, files_text
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+         ${resumable ? "WHERE NOT EXISTS (SELECT 1 FROM peer_checkpoints_fts WHERE checkpoint_id = ?1)" : ""}`,
       )
       .bind(
-        id,
-        sessionId ?? "",
-        repo ?? "",
-        input.userId,
-        input.title,
-        input.summary,
-        input.decisions.join(" "),
-        input.openQuestions.join(" "),
-        input.files.join(" "),
+        id, sessionId ?? "", repo ?? "", input.userId, content.title, content.summary,
+        content.decisions.join(" "), content.openQuestions.join(" "), content.files.join(" "),
       );
 
-    const writes = [checkpoint, searchEntry];
+    const writes = saved ? [searchEntry] : [checkpoint, searchEntry];
     if (sessionId) {
+      const timestamp = saved?.createdAt ?? now;
       writes.push(
         this.db.prepare(
-          `UPDATE peer_session_members SET last_seen_at = ? WHERE session_id = ? AND user_id = ?`,
-        ).bind(now, sessionId, input.userId),
-        this.db.prepare(`UPDATE peer_sessions SET updated_at = ? WHERE id = ?`).bind(now, sessionId),
+          `UPDATE peer_session_members SET last_seen_at = MAX(last_seen_at, ?) WHERE session_id = ? AND user_id = ?`,
+        ).bind(timestamp, sessionId, input.userId),
+        this.db.prepare(`UPDATE peer_sessions SET updated_at = MAX(updated_at, ?) WHERE id = ?`).bind(timestamp, sessionId),
       );
     }
     if (this.db.batch) {
-      await this.db.batch(writes);
+      try {
+        await this.db.batch(writes);
+      } catch (error) {
+        // A committed batch is authoritative even if its acknowledgement was lost.
+        const saved = input.id && await this.getCheckpoint(id);
+        if (saved) return verifyCheckpointReplay(saved, input);
+        throw error;
+      }
     } else {
       for (const statement of writes) await statement.run();
     }
 
+    return saved ?? (await this.getCheckpoint(id))!;
+  }
+
+  private async getCheckpoint(id: string): Promise<PeerCheckpointRecord | null> {
     const row = await this.db
       .prepare(
         `SELECT c.*, u.github_login, u.display_name
@@ -2140,7 +2182,15 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
       )
       .bind(id)
       .first<Record<string, unknown>>();
-    return this.mapCheckpoint(row!);
+    return row ? this.mapCheckpoint(row) : null;
+  }
+
+  async latestRoomCheckpoint(sessionId: string, userId: string): Promise<PeerCheckpointRecord | null> {
+    const row = await this.db.prepare(
+      `SELECT c.*, u.github_login, u.display_name FROM peer_checkpoints c JOIN users u ON u.id = c.user_id
+       WHERE c.session_id = ? AND c.user_id = ? ORDER BY c.created_at DESC, c.rowid DESC LIMIT 1`,
+    ).bind(sessionId, userId).first<Record<string, unknown>>();
+    return row ? this.mapCheckpoint(row) : null;
   }
 
   async listPeerCheckpointsForSession(
@@ -2152,7 +2202,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
          FROM peer_checkpoints c
          JOIN users u ON u.id = c.user_id
          WHERE c.session_id = ?
-         ORDER BY c.created_at DESC
+         ORDER BY c.created_at DESC, c.rowid DESC
          LIMIT 100`,
       )
       .bind(sessionId)
@@ -2168,7 +2218,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
          FROM peer_checkpoints c
          JOIN users u ON u.id = c.user_id
          WHERE c.repo = ?
-         ORDER BY c.created_at DESC
+         ORDER BY c.created_at DESC, c.rowid DESC
          LIMIT 100`,
       )
       .bind(norm)

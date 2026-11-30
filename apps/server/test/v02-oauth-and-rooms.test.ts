@@ -1126,6 +1126,56 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       expect(charlieMultiAsk.text).toContain("@bob-test");
       expect(charlieMultiAsk.text).toContain("5");
 
+      const roomClient = new PeerRoomClient(doHarness.namespace, sessionId);
+      for (const phase of ["before", "after"] as const) {
+        const title = "Projection interruption " + phase;
+        const share = { title, summary: "fixture" };
+        failCheckpoint = phase;
+        expect((await mcpToolCall(alice, "share", share)).isError).toBe(true);
+        const retry = await mcpToolCall(alice, "share", share);
+        expect(retry.isError).toBe(false);
+        for (const table of ["peer_checkpoints", "peer_checkpoints_fts"]) {
+          expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE title = ?`).get(title)).toEqual({ n: 1 });
+        }
+        const projection = (await roomClient.getState()).checkpoints.filter(cp => cp.title === title);
+        expect(projection.map(cp => cp.id)).toEqual([retry.structured.checkpoint_id]);
+      }
+
+      const normalized = await mcpToolCall(alice, "share", { title: "Canonical", summary: "APP_SECRET=sample-one" });
+      const same = await mcpToolCall(alice, "share", { summary: "APP_SECRET=sample-two", title: "Canonical" });
+      expect(normalized.isError).toBe(false);
+      expect(same.structured.checkpoint_id).toBe(normalized.structured.checkpoint_id);
+      const different = await mcpToolCall(alice, "share", { title: "Canonical", summary: "Public note" });
+      expect(different.structured.checkpoint_id).not.toBe(normalized.structured.checkpoint_id);
+      const again = await mcpToolCall(alice, "share", { title: "Canonical", summary: "APP_SECRET=sample-three" });
+      expect(again.structured.checkpoint_id).not.toBe(normalized.structured.checkpoint_id);
+      expect((await roomClient.getState()).checkpoints[0]?.id).toBe(again.structured.checkpoint_id);
+      const explicit = { idempotency_key: "independent", title: "Canonical", summary: "Public note" };
+      const original = await mcpToolCall(alice, "share", explicit);
+      expect(original.structured.checkpoint_id).not.toBe(different.structured.checkpoint_id);
+      expect((await mcpToolCall(alice, "share", { ...explicit, files: ["different"] })).isError).toBe(true);
+
+      // A prepare-only fixture can persist the primary row before failing.
+      // A retry must retain that row's payload and repair its projection.
+      const batchForReplay = d1Mock.batch;
+      delete d1Mock.batch;
+      const operation = { title: "Prepare-only replay", summary: "original", idempotency_key: "portable" };
+      sqlite.exec(`CREATE TRIGGER stop_portable BEFORE UPDATE OF updated_at ON peer_sessions
+        BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END`);
+      expect((await mcpToolCall(alice, "share", operation)).isError).toBe(true);
+      sqlite.exec("DROP TRIGGER stop_portable");
+      const firstReplay = await mcpToolCall(alice, "share", { ...operation, summary: "changed" });
+      expect(firstReplay.isError).toBe(true);
+      expect(firstReplay.text).toMatch(/different.*payload/i);
+      const recovered = await mcpToolCall(alice, "share", operation);
+      expect(recovered.structured.summary).toBe("original");
+      expect((await mcpToolCall(alice, "share", operation)).structured.checkpoint_id).toBe(recovered.structured.checkpoint_id);
+      for (const table of ["peer_checkpoints", "peer_checkpoints_fts"]) {
+        expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE title = ?`).get(operation.title)).toEqual({ n: 1 });
+      }
+      d1Mock.batch = batchForReplay;
+      expect((await mcpToolCall(bob, "share", operation)).structured.checkpoint_id).not.toBe(recovered.structured.checkpoint_id);
+
       if (profiling) {
         const batch = d1Mock.batch;
         simulateRtt = true;

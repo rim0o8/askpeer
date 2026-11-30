@@ -1,4 +1,4 @@
-import { normalizePairingCode } from "./crypto.js";
+import { hashApiToken, normalizePairingCode } from "./crypto.js";
 import {
   validateRepoSlug,
   verifyRepoAccess,
@@ -11,6 +11,7 @@ import {
 } from "./peer-room-do.js";
 import { exceedsFieldLimit, fieldLimitError, redactServerText } from "./redact.js";
 import {
+  canonicalCheckpointPayload,
   normalizeRepoSlug,
   type DecisionMemoryRecord,
   type McpSessionRecord,
@@ -99,6 +100,10 @@ export const MCP_TOOLS_DEFINITION = [
     inputSchema: {
       type: "object",
       properties: {
+        idempotency_key: {
+          type: "string", minLength: 1, maxLength: 128,
+          description: "Optional room operation key. Defaults to the scrubbed payload. Reuse with different content is rejected.",
+        },
         summary: {
           type: "string",
           description:
@@ -857,6 +862,11 @@ export async function handleMcpRpcMessage(
           typeof args.session_id === "string" ? args.session_id.trim() : "";
         const rawRepo = typeof args.repo === "string" ? args.repo.trim() : "";
 
+        const key = args.idempotency_key;
+        if (key !== undefined && (typeof key !== "string" || !key.trim() || key.length > 128 || (rawRepo && !rawSessionId))) {
+          return finalize({ text: "idempotency_key requires a room and 1–128 nonblank characters.", isError: true });
+        }
+
         // Mandatory server-side secret scrubbing BEFORE persistence!
         const scrubbed = {
           title,
@@ -966,7 +976,19 @@ export async function handleMcpRpcMessage(
           });
         }
 
+        let checkpointId: string;
+        if (typeof key === "string") {
+          checkpointId = "cp_" + await hashApiToken(JSON.stringify([room.id, ctx.caller.id, key]));
+        } else {
+          const latest = await ctx.storage.latestRoomCheckpoint(room.id, ctx.caller.id);
+          const payload = canonicalCheckpointPayload(scrubbed);
+          // Bind a new operation to its predecessor so concurrent identical retries converge.
+          checkpointId = latest && canonicalCheckpointPayload(latest) === payload
+            ? latest.id
+            : "cp_" + await hashApiToken(JSON.stringify([room.id, ctx.caller.id, latest?.id ?? null, payload]));
+        }
         const cp = await ctx.storage.createPeerCheckpoint({
+          id: checkpointId,
           sessionId: room.id,
           userId: ctx.caller.id,
           ...scrubbed,

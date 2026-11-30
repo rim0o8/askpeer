@@ -248,7 +248,7 @@ export class PeerRoomDO {
       }));
 
     const checkpoints: PeerRoomCheckpoint[] = sql
-      .exec(`SELECT * FROM room_checkpoints ORDER BY created_at DESC LIMIT 100`)
+      .exec(`SELECT * FROM room_checkpoints ORDER BY created_at DESC, rowid DESC LIMIT 100`)
       .toArray()
       .map((r) => ({
         id: String(r.id),
@@ -498,7 +498,7 @@ export class PeerRoomDO {
             `INSERT INTO room_checkpoints (
                id, user_id, handle, title, summary,
                decisions_json, open_questions_json, files_json, branch, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
             cp.id,
             cp.userId,
             cp.handle,
@@ -513,23 +513,25 @@ export class PeerRoomDO {
           .toArray();
         sql
           .exec(
-            `UPDATE room_members SET last_seen_at = ? WHERE user_id = ?`,
+            `UPDATE room_members SET last_seen_at = MAX(last_seen_at, ?) WHERE user_id = ?`,
             cp.createdAt,
             cp.userId,
           )
           .toArray();
         sql
-          .exec(`UPDATE room_meta SET updated_at = ?`, cp.createdAt)
+          .exec(`UPDATE room_meta SET updated_at = MAX(updated_at, ?)`, cp.createdAt)
           .toArray();
         return Response.json({ ok: true });
       }
 
       const st = await this.loadFallbackState();
+      if (st.checkpoints.some(existing => existing.id === cp.id)) return Response.json({ ok: true });
       st.checkpoints.unshift(cp);
+      st.checkpoints.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       if (st.checkpoints.length > 100) st.checkpoints.length = 100;
       const m = st.members.find((x) => x.userId === cp.userId);
-      if (m) m.lastSeenAt = cp.createdAt;
-      if (st.meta) st.meta.updatedAt = cp.createdAt;
+      if (m && m.lastSeenAt < cp.createdAt) m.lastSeenAt = cp.createdAt;
+      if (st.meta && st.meta.updatedAt < cp.createdAt) st.meta.updatedAt = cp.createdAt;
       await this.saveFallbackState(st);
       return Response.json({ ok: true });
     }
@@ -638,7 +640,7 @@ class InMemoryDoStorage implements DurableObjectStorageLike {
 }
 
 export class LocalPeerRoomNamespace implements DurableObjectNamespaceLike {
-  private instances = new Map<string, PeerRoomDO>();
+  private stubs = new Map<string, DurableObjectStubLike>();
 
   idFromName(name: string): DurableObjectIdLike {
     return { toString: () => `do_${name}` };
@@ -646,18 +648,22 @@ export class LocalPeerRoomNamespace implements DurableObjectNamespaceLike {
 
   get(id: DurableObjectIdLike): DurableObjectStubLike {
     const key = id.toString();
-    let instance = this.instances.get(key);
-    if (!instance) {
-      instance = new PeerRoomDO({ storage: new InMemoryDoStorage() });
-      this.instances.set(key, instance);
-    }
-    return {
-      fetch: (input: RequestInfo | URL, init?: RequestInit) => {
-        const req =
-          input instanceof Request ? input : new Request(String(input), init);
-        return instance!.fetch(req);
+    const existing = this.stubs.get(key);
+    if (existing) return existing;
+    const room = new PeerRoomDO({ storage: new InMemoryDoStorage() });
+    let idle = Promise.resolve();
+    const stub: DurableObjectStubLike = {
+      fetch(input, init) {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        // Local KV state uses read/modify/write. Deliver requests in order
+        // for this room so concurrent projections cannot overwrite each other.
+        const response = idle.then(() => room.fetch(req));
+        idle = response.then(() => {}, () => {});
+        return response;
       },
     };
+    this.stubs.set(key, stub);
+    return stub;
   }
 }
 
@@ -721,11 +727,12 @@ export class PeerRoomClient {
   }
 
   async addCheckpoint(cp: PeerRoomCheckpoint): Promise<void> {
-    await this.stub.fetch("https://peer-room.internal/checkpoint", {
+    const res = await this.stub.fetch("https://peer-room.internal/checkpoint", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(cp),
     });
+    if (!res.ok) throw new Error("Checkpoint projection failed: HTTP " + res.status);
   }
 
   async addInboxItem(item: PeerRoomInboxItem): Promise<void> {
