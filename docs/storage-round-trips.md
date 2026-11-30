@@ -21,7 +21,7 @@ ASKPEER_PROFILE_STORAGE=1 pnpm --filter @askpeer/server exec vitest run \
 
 The room checkpoint write group drops from four D1 requests to one. The full share drops from 17 binding calls to 14. Under an illustrative 10 ms per sequential call with equal D1 and DO RTT, the modeled transport component goes from 170 to 140 ms (1.21×). With a 10 ms timer injected at each binding boundary, five paired local measurements after one warmup per mode gave 203 ms (203–208) sequential and 167 ms (167–172) batched, a 1.22× median improvement. Pair order alternates. Real transport latency, model inference, and the replica topology are unmeasured. Stateless lightweight pages require a different performance model.
 
-The refresh-token result below was recorded before atomic replacement. Current D1 rotation updates the hash pair in one guarded statement. A forced write failure now leaves the original pair valid, and concurrent retries yield one successor. Rotation reuses the active row. Previously revoked rows are left intact.
+The refresh-token result below was recorded before atomic replacement. Current D1 rotation updates the hash pair in one guarded statement. A forced write failure now leaves the original pair valid, and concurrent retries yield one successor. Migration 0003 must precede the server rollout. Its SQLite trigger retains the predecessor and family ID in the same transaction as replacement. Presenting a rotated refresh token revokes its live family. Existing active tokens acquire a family ID on their first rotation. Historical rows already revoked before migration lack lineage and cannot identify a successor.
 
 ## Fault model
 

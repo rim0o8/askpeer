@@ -406,7 +406,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
   >();
   private oauthClients = new Map<string, OAuthClientRecord>();
   private oauthCodes = new Map<string, OAuthAuthCodeRecord>();
-  private oauthTokens = new Map<string, OAuthTokenRecord>();
+  private oauthTokens = new Map<string, OAuthTokenRecord & { familyId: string }>();
   private mcpSessions = new Map<string, McpSessionRecord>();
   private peerSessions = new Map<string, PeerSessionRecord>();
   private peerMembers = new Map<
@@ -668,6 +668,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     const now = new Date().toISOString();
     this.oauthTokens.set(input.accessTokenHash, {
       ...input,
+      familyId: input.accessTokenHash,
       revoked: false,
       createdAt: now,
       lastUsedAt: now,
@@ -695,20 +696,30 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     accessExpiresAt: string;
     refreshExpiresAt: string;
   }): Promise<OAuthTokenRecord | null> {
-    let found: OAuthTokenRecord | undefined;
+    let found: (OAuthTokenRecord & { familyId: string }) | undefined;
     for (const tok of this.oauthTokens.values()) {
       if (tok.refreshTokenHash === input.oldRefreshTokenHash) {
         found = tok;
         break;
       }
     }
-    if (!found || found.revoked || (input.clientId && input.clientId !== found.clientId)) return null;
+    if (!found || (input.clientId && input.clientId !== found.clientId)) return null;
+    if (found.revoked) {
+      for (const token of this.oauthTokens.values()) {
+        if (token.familyId === found.familyId) token.revoked = true;
+      }
+      return null;
+    }
     if (
       found.refreshExpiresAt &&
       new Date(found.refreshExpiresAt).getTime() <= Date.now()
     ) {
       found.revoked = true;
       return null;
+    }
+    if (this.oauthTokens.has(input.newAccessTokenHash) ||
+        Array.from(this.oauthTokens.values()).some(token => token.refreshTokenHash === input.newRefreshTokenHash)) {
+      throw new Error("Token replacement key collision.");
     }
     found.revoked = true;
     const now = new Date().toISOString();
@@ -725,7 +736,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       createdAt: now,
       lastUsedAt: now,
     };
-    this.oauthTokens.set(next.accessTokenHash, next);
+    this.oauthTokens.set(next.accessTokenHash, { ...next, familyId: found.familyId });
     return next;
   }
 
@@ -1747,7 +1758,8 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
     const row = await this.db
       .prepare(
         `UPDATE oauth_tokens
-         SET access_token_hash = ?, refresh_token_hash = ?, access_expires_at = ?,
+         SET family_id = COALESCE(family_id, access_token_hash),
+             access_token_hash = ?, refresh_token_hash = ?, access_expires_at = ?,
              refresh_expires_at = ?, created_at = ?, last_used_at = ?
          WHERE refresh_token_hash = ? AND revoked = 0
            AND (refresh_expires_at IS NULL OR refresh_expires_at > ?)
@@ -1758,7 +1770,16 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
         input.refreshExpiresAt, now, now, input.oldRefreshTokenHash, now,
         input.clientId ?? null, input.clientId ?? null)
       .first<Record<string, unknown>>();
-    if (!row) return null;
+    if (!row) {
+      await this.db.prepare(
+        `UPDATE oauth_tokens SET revoked = 1
+         WHERE revoked = 0 AND family_id = (
+           SELECT family_id FROM oauth_tokens WHERE refresh_token_hash = ? AND revoked = 1
+             AND (? IS NULL OR client_id = ?)
+         )`,
+      ).bind(input.oldRefreshTokenHash, input.clientId ?? null, input.clientId ?? null).run();
+      return null;
+    }
 
     const clientId = String(row.client_id);
     const userId = String(row.user_id);

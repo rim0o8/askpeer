@@ -782,15 +782,7 @@ describe("portable Hono server (@askpeer/server)", () => {
     // 1. Execute db/schema.sql statement-by-statement on real SQLite (including FTS5!)
     const sqlite = new DatabaseSync(":memory:");
     const schemaPath = path.resolve(__dirname, "../db/schema.sql");
-    const statements = fs
-      .readFileSync(schemaPath, "utf8")
-      .split(";")
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    for (const stmt of statements) {
-      sqlite.exec(`${stmt};`);
-    }
+    sqlite.exec(fs.readFileSync(schemaPath, "utf8"));
 
     // Wrap node:sqlite as a Cloudflare D1DatabaseLike binding
     const d1Mock: D1DatabaseLike = {
