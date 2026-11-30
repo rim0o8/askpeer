@@ -1,0 +1,35 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { expect, it } from "vitest";
+
+it("serves suffix ranges as the final N bytes for GET and HEAD", async () => {
+  const poster = readFileSync(path.resolve(__dirname, "../public/media/askpeer-lp-demo-poster.webp"));
+  const server = spawn(process.execPath, [path.resolve(__dirname, "../dist/node.js")], {
+    env: { HOST: "127.0.0.1", PORT: "0" }, stdio: ["ignore", "pipe", "inherit"],
+  });
+  const exited = once(server, "exit");
+  try {
+    const [banner] = await Promise.race([once(server.stdout, "data"), exited]);
+    const origin = String(banner).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    expect(origin).toBeDefined();
+    for (const size of [16, 1, 0, 255, poster.length - 1, poster.length, poster.length + 1]) {
+      for (const method of ["GET", "HEAD"]) {
+        const res = await fetch(origin + "/media/askpeer-lp-demo-poster.webp", {
+          method, headers: { Range: "bytes=-" + size },
+        });
+        const start = Math.max(0, poster.length - size);
+        expect(res.status).toBe(size ? 206 : 416);
+        const expectedRange = size ? start + "-" + (poster.length - 1) : "*";
+        expect(res.headers.get("content-range")).toBe("bytes " + expectedRange + "/" + poster.length);
+        if (size) expect(Number(res.headers.get("content-length"))).toBe(poster.length - start);
+        const body = Buffer.from(await res.arrayBuffer());
+        expect(body.equals(method === "HEAD" ? Buffer.alloc(0) : poster.subarray(start))).toBe(true);
+      }
+    }
+  } finally {
+    server.kill();
+    await exited;
+  }
+});
