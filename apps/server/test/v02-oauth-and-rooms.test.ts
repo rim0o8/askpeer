@@ -1126,6 +1126,39 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       expect(charlieMultiAsk.text).toContain("@bob-test");
       expect(charlieMultiAsk.text).toContain("5");
 
+      const roomClient = new PeerRoomClient(doHarness.namespace, sessionId);
+      for (const phase of ["before", "after"] as const) {
+        const title = "Projection interruption " + phase;
+        const share = { title, summary: "fixture", idempotency_key: "checkpoint-" + phase };
+        failCheckpoint = phase;
+        expect((await mcpToolCall(alice, "share", share)).isError).toBe(true);
+        const retry = await mcpToolCall(alice, "share", share);
+        expect(retry.isError).toBe(false);
+        for (const table of ["peer_checkpoints", "peer_checkpoints_fts"]) {
+          expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE title = ?`).get(title)).toEqual({ n: 1 });
+        }
+        const projection = (await roomClient.getState()).checkpoints.filter(cp => cp.title === title);
+        expect(projection.map(cp => cp.id)).toEqual([retry.structured.checkpoint_id]);
+      }
+
+      // A prepare-only fixture can persist the primary row before failing.
+      // A retry must retain that row's payload and repair its projection.
+      const batchForReplay = d1Mock.batch;
+      delete d1Mock.batch;
+      const operation = { title: "Prepare-only replay", summary: "original", idempotency_key: "portable" };
+      sqlite.exec(`CREATE TRIGGER stop_portable BEFORE UPDATE OF updated_at ON peer_sessions
+        BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END`);
+      expect((await mcpToolCall(alice, "share", operation)).isError).toBe(true);
+      sqlite.exec("DROP TRIGGER stop_portable");
+      const firstReplay = await mcpToolCall(alice, "share", { ...operation, summary: "changed" });
+      expect(firstReplay.structured.summary).toBe("original");
+      expect((await mcpToolCall(alice, "share", operation)).structured.checkpoint_id).toBe(firstReplay.structured.checkpoint_id);
+      for (const table of ["peer_checkpoints", "peer_checkpoints_fts"]) {
+        expect(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE title = ?`).get(operation.title)).toEqual({ n: 1 });
+      }
+      d1Mock.batch = batchForReplay;
+      expect((await mcpToolCall(bob, "share", operation)).structured.checkpoint_id).not.toBe(firstReplay.structured.checkpoint_id);
+
       if (profiling) {
         const batch = d1Mock.batch;
         simulateRtt = true;
@@ -1144,18 +1177,6 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
         simulateRtt = false;
         d1Mock.batch = batch;
         console.log("Share wall ms with 10 ms per binding call", samples);
-
-        const roomClient = new PeerRoomClient(doHarness.namespace, sessionId);
-        for (const phase of ["before", "after"] as const) {
-          const title = "Projection interruption " + phase;
-          failCheckpoint = phase;
-          for (const attempt of ["first", "retry"]) {
-            const response = await mcpToolCall(alice, "share", { title, summary: "fixture" });
-            const primary = sqlite.prepare("SELECT COUNT(*) AS n FROM peer_checkpoints WHERE title = ?").get(title);
-            const projection = (await roomClient.getState()).checkpoints.filter(cp => cp.title === title);
-            console.log("Projection", { phase, attempt, error: response.isError, primary: primary?.n, projected: projection.length });
-          }
-        }
 
         // The refresh adapter also has two dependent writes. Interrupt only
         // the synthetic successor insert, then observe the state on retry.

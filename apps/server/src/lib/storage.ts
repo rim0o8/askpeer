@@ -295,6 +295,7 @@ export interface StorageAdapter {
   listUserPeerSessions(userId: string): Promise<UserPeerSessionSummary[]>;
 
   createPeerCheckpoint(input: {
+    id?: string;
     sessionId?: string | null;
     repo?: string | null;
     userId: string;
@@ -908,6 +909,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
   }
 
   async createPeerCheckpoint(input: {
+    id?: string;
     sessionId?: string | null;
     repo?: string | null;
     userId: string;
@@ -918,10 +920,14 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     files: string[];
     branch: string;
   }): Promise<PeerCheckpointRecord> {
+    if (input.id) {
+      const existing = this.checkpoints.find(cp => cp.id === input.id);
+      if (existing) return existing;
+    }
     const u = this.users.get(input.userId);
     const now = new Date().toISOString();
     const rec: PeerCheckpointRecord = {
-      id: randomId("cp"),
+      id: input.id ?? randomId("cp"),
       sessionId: input.sessionId ?? null,
       repo: input.repo ? normalizeRepoSlug(input.repo) : null,
       userId: input.userId,
@@ -2059,6 +2065,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
   }
 
   async createPeerCheckpoint(input: {
+    id?: string;
     sessionId?: string | null;
     repo?: string | null;
     userId: string;
@@ -2069,18 +2076,19 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
     files: string[];
     branch: string;
   }): Promise<PeerCheckpointRecord> {
-    const id = randomId("cp");
+    const id = input.id ?? randomId("cp");
     const now = new Date().toISOString();
     const sessionId = input.sessionId ?? null;
     const repo = input.repo ? normalizeRepoSlug(input.repo) : null;
 
+    const resumable = input.id && !this.db.batch;
     const checkpoint = this.db
       .prepare(
         `INSERT INTO peer_checkpoints (
            id, session_id, repo, user_id, title, summary,
            decisions_json, open_questions_json, files_json, branch,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ${resumable ? "ON CONFLICT(id) DO NOTHING" : ""}`,
       )
       .bind(
         id,
@@ -2125,12 +2133,43 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
         this.db.prepare(`UPDATE peer_sessions SET updated_at = ? WHERE id = ?`).bind(now, sessionId),
       );
     }
+    if (resumable) {
+      // A prepare-only adapter can stop between writes. On retry, resume
+      // from the original row and rebuild the derived entries from its data.
+      await checkpoint.run();
+      const saved = (await this.getCheckpoint(id))!;
+      await this.db.prepare(
+        `INSERT INTO peer_checkpoints_fts (checkpoint_id, session_id, repo, user_id, title, summary,
+          decisions_text, open_questions_text, files_text)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS
+           (SELECT 1 FROM peer_checkpoints_fts WHERE checkpoint_id = ?)`,
+      ).bind(id, sessionId ?? "", repo ?? "", input.userId, saved.title, saved.summary, saved.decisions.join(" "),
+        saved.openQuestions.join(" "), saved.files.join(" "), id).run();
+      if (sessionId) {
+        await this.db.prepare("UPDATE peer_session_members SET last_seen_at = MAX(last_seen_at, ?) WHERE session_id = ? AND user_id = ?")
+          .bind(saved.createdAt, sessionId, input.userId).run();
+        await this.db.prepare("UPDATE peer_sessions SET updated_at = MAX(updated_at, ?) WHERE id = ?")
+          .bind(saved.createdAt, sessionId).run();
+      }
+      return saved;
+    }
     if (this.db.batch) {
-      await this.db.batch(writes);
+      try {
+        await this.db.batch(writes);
+      } catch (error) {
+        // A committed batch is authoritative even if its acknowledgement was lost.
+        const saved = input.id && await this.getCheckpoint(id);
+        if (saved) return saved;
+        throw error;
+      }
     } else {
       for (const statement of writes) await statement.run();
     }
 
+    return (await this.getCheckpoint(id))!;
+  }
+
+  private async getCheckpoint(id: string): Promise<PeerCheckpointRecord | null> {
     const row = await this.db
       .prepare(
         `SELECT c.*, u.github_login, u.display_name
@@ -2140,7 +2179,7 @@ export class D1SqliteStorageAdapter implements StorageAdapter {
       )
       .bind(id)
       .first<Record<string, unknown>>();
-    return this.mapCheckpoint(row!);
+    return row ? this.mapCheckpoint(row) : null;
   }
 
   async listPeerCheckpointsForSession(
