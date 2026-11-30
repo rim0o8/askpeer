@@ -120,7 +120,9 @@ function createSqliteDurableObjectNamespace(): {
           },
         };
 
-        instance = new PeerRoomDO({ storage });
+        const bindings = { fixture: true };
+        instance = new PeerRoomDO({ storage }, bindings);
+        expect(Object.values(instance)).not.toContain(bindings);
         instances.set(key, instance);
       }
 
