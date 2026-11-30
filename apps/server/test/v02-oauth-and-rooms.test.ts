@@ -1178,6 +1178,18 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
         d1Mock.batch = batch;
         console.log("Share wall ms with 10 ms per binding call", samples);
 
+        const roomClient = new PeerRoomClient(doHarness.namespace, sessionId);
+        for (const phase of ["before", "after"] as const) {
+          const title = "Projection interruption " + phase;
+          failCheckpoint = phase;
+          for (const attempt of ["first", "retry"]) {
+            const response = await mcpToolCall(alice, "share", { title, summary: "fixture" });
+            const primary = sqlite.prepare("SELECT COUNT(*) AS n FROM peer_checkpoints WHERE title = ?").get(title);
+            const projection = (await roomClient.getState()).checkpoints.filter(cp => cp.title === title);
+            console.log("Projection", { phase, attempt, error: response.isError, primary: primary?.n, projected: projection.length });
+          }
+        }
+
         // The refresh adapter also has two dependent writes. Interrupt only
         // the synthetic successor insert, then observe the state on retry.
         const db = new D1SqliteStorageAdapter(d1Mock);
