@@ -175,3 +175,24 @@ it("uses the hexadecimal entropy cutoff for long synthetic hex strings", () => {
     }
   }
 });
+
+it("covers the input length, class, transition and hex boundaries with synthetic alphabets", () => {
+  const alphabet = "gHjKlMnPqRsTuVwXyZaBCDEF";
+  const mixed = alphabet.slice(0, 8) + "0" + alphabet.slice(8, 19) + "1234";
+  expect(mixed).toHaveLength(24);
+  expect(redactText(mixed)).toBe("[REDACTED]");
+  expect(redactText(mixed.slice(1))).toBe(mixed.slice(1));
+
+  const grouped = alphabet.slice(0, 8) + "01234" + alphabet.slice(8, 19);
+  expect(redactText(grouped)).toBe(grouped);
+  const twoClasses = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  expect(redactText(twoClasses)).toBe(twoClasses);
+
+  const hexAlphabet = "0123456789abcdef".repeat(3);
+  expect(redactText(hexAlphabet)).toBe("[REDACTED]");
+  expect(redactText(hexAlphabet.slice(1))).toBe(hexAlphabet.slice(1));
+});
+
+it("treats AUTH assignments as sensitive even with a trivial fixture value", () => {
+  expect(redactText("APP_AUTH = true")).toBe("APP_AUTH = [REDACTED]");
+});
