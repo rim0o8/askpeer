@@ -13,6 +13,21 @@ test("mobile landing fits the viewport and keeps the sound label on one line", a
     await page.route("**/*", route => route.abort());
     await page.setContent(html);
     await page.setViewportSize({ width: 320, height: 800 });
+    const splitWords = await page.locator(".sec-grid").evaluate(section => {
+      const walker = document.createTreeWalker(section, NodeFilter.SHOW_TEXT);
+      const split = [];
+      while (walker.nextNode()) {
+        const text = walker.currentNode;
+        for (const word of text.textContent.matchAll(/[a-z]{3,}/gi)) {
+          const range = document.createRange();
+          range.setStart(text, word.index);
+          range.setEnd(text, word.index + word[0].length);
+          if (range.getClientRects().length > 1) split.push(word[0]);
+        }
+      }
+      return split;
+    });
+    assert.deepEqual(splitWords, [], "security section splits a word at 320px");
     for (const tab of ["claude", "cursor", "codex", "http", "agent"]) {
       await page.locator("#tab-" + tab).click();
       const split = await page.locator("#cmd-code").evaluate(code => {
