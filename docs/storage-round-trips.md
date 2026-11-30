@@ -19,7 +19,7 @@ ASKPEER_PROFILE_STORAGE=1 pnpm --filter @askpeer/server exec vitest run \
 | Ask queued for human | 14 → 14 | 2 → 2 |
 | Inbox reply | 14 → 14 | 2 → 2 |
 
-The room checkpoint write group drops from four D1 requests to one. The full share drops from 17 binding calls to 14. Under an illustrative 10 ms per sequential call with equal D1 and DO RTT, the modeled transport component goes from 170 to 140 ms (1.21×). Real transport latency, model inference, and the replica topology are unmeasured. Stateless lightweight pages require a different performance model.
+The room checkpoint write group drops from four D1 requests to one. The full share drops from 17 binding calls to 14. Under an illustrative 10 ms per sequential call with equal D1 and DO RTT, the modeled transport component goes from 170 to 140 ms (1.21×). With a 10 ms timer injected at each binding boundary, five paired local measurements after one warmup per mode gave 203 ms (203–208) sequential and 167 ms (167–172) batched, a 1.22× median improvement. Pair order alternates. Real transport latency, model inference, and the replica topology are unmeasured. Stateless lightweight pages require a different performance model.
 
 ## Fault model
 

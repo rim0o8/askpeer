@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createAskpeerApp } from "../src/app.js";
@@ -25,11 +26,11 @@ import type {
 
 const joinParts = (sep: string, ...parts: string[]) => parts.join(sep);
 
-function createSqliteD1Mock(sqlite: DatabaseSync, onRoundTrip: () => void = () => {}): D1DatabaseLike {
+function createSqliteD1Mock(sqlite: DatabaseSync, onRoundTrip: () => void | Promise<void> = () => {}): D1DatabaseLike {
   let inBatch = false;
   return {
     async batch(statements: D1PreparedStatementLike[]) {
-      onRoundTrip();
+      await onRoundTrip();
       sqlite.exec("BEGIN");
       inBatch = true;
       try {
@@ -50,7 +51,7 @@ function createSqliteD1Mock(sqlite: DatabaseSync, onRoundTrip: () => void = () =
           return stmtObj;
         },
         async first<T>() {
-          if (!inBatch) onRoundTrip();
+          if (!inBatch) await onRoundTrip();
           const s = sqlite.prepare(query);
           const row = s.get(
             ...(bound as Array<string | number | null>),
@@ -58,7 +59,7 @@ function createSqliteD1Mock(sqlite: DatabaseSync, onRoundTrip: () => void = () =
           return row ?? null;
         },
         async all<T>() {
-          if (!inBatch) onRoundTrip();
+          if (!inBatch) await onRoundTrip();
           const s = sqlite.prepare(query);
           const results = s.all(
             ...(bound as Array<string | number | null>),
@@ -66,7 +67,7 @@ function createSqliteD1Mock(sqlite: DatabaseSync, onRoundTrip: () => void = () =
           return { results };
         },
         async run() {
-          if (!inBatch) onRoundTrip();
+          if (!inBatch) await onRoundTrip();
           const s = sqlite.prepare(query);
           return s.run(...(bound as Array<string | number | null>));
         },
@@ -80,7 +81,7 @@ function createSqliteD1Mock(sqlite: DatabaseSync, onRoundTrip: () => void = () =
  * Wraps real `node:sqlite` (`DatabaseSync`) instances as Cloudflare SQLite Durable Objects
  * (`state.storage.sql`) so `PeerRoomDO`'s SQLite engine is tested end-to-end!
  */
-function createSqliteDurableObjectNamespace(onRequest: (path: string, phase: "before" | "after") => void = () => {}): {
+function createSqliteDurableObjectNamespace(onRequest: (path: string, phase: "before" | "after") => void | Promise<void> = () => {}): {
   namespace: DurableObjectNamespaceLike;
   inspectRoomTableCount: (sessionId: string) => number;
   closeAll: () => void;
@@ -148,9 +149,9 @@ function createSqliteDurableObjectNamespace(onRequest: (path: string, phase: "be
           const req =
             input instanceof Request ? input : new Request(String(input), init);
           const path = new URL(req.url).pathname;
-          onRequest(path, "before");
+          await onRequest(path, "before");
           const response = await instance!.fetch(req);
-          onRequest(path, "after");
+          await onRequest(path, "after");
           return response;
         },
       };
@@ -628,9 +629,13 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
     let d1Trips = 0;
     let doTrips = 0;
     const profiling = process.env.ASKPEER_PROFILE_STORAGE === "1";
+    let simulateRtt = false;
     let failCheckpoint: "before" | "after" | undefined;
-    const doHarness = createSqliteDurableObjectNamespace((path, phase) => {
-      if (phase === "before") doTrips++;
+    const doHarness = createSqliteDurableObjectNamespace(async (path, phase) => {
+      if (phase === "before") {
+        doTrips++;
+        if (simulateRtt) await sleep(10);
+      }
       if (path === "/checkpoint" && phase === failCheckpoint) {
         failCheckpoint = undefined;
         throw Error("Synthetic projection transport failure");
@@ -724,7 +729,10 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
         sqlite.exec(`${stmt};`);
       }
 
-      const d1Mock = createSqliteD1Mock(sqlite, () => { d1Trips++; });
+      const d1Mock = createSqliteD1Mock(sqlite, async () => {
+        d1Trips++;
+        if (simulateRtt) await sleep(10);
+      });
       const fakeV01Gho = joinParts("_", "gho", "legacyV01Token999");
       const app = createAskpeerApp({
         peerRoomNamespace: doHarness.namespace,
@@ -1116,6 +1124,24 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
       expect(charlieMultiAsk.text).toContain("5");
 
       if (profiling) {
+        const batch = d1Mock.batch;
+        simulateRtt = true;
+        const samples = { sequential: [] as number[], batch: [] as number[] };
+        for (let i = 0; i < 6; i++) {
+          const modes = ["sequential", "batch"] as const;
+          for (const mode of i % 2 ? [...modes].reverse() : modes) {
+            d1Mock.batch = mode === "batch" ? batch : undefined;
+            const start = performance.now();
+            const result = await mcpToolCall(alice, "share", { title: "Timing", summary: "fixture" });
+            const elapsed = performance.now() - start;
+            expect(result.isError).toBe(false);
+            if (i > 0) samples[mode].push(Math.round(elapsed));
+          }
+        }
+        simulateRtt = false;
+        d1Mock.batch = batch;
+        console.log("Share wall ms with 10 ms per binding call", samples);
+
         const roomClient = new PeerRoomClient(doHarness.namespace, sessionId);
         for (const phase of ["before", "after"] as const) {
           const title = "Projection interruption " + phase;
