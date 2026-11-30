@@ -1246,6 +1246,11 @@ describe("askpeer v0.2 — Pure Remote MCP (OAuth 2.1 + Mcp-Session-Id + PeerRoo
           oldRefreshTokenHash: old + "-refresh", newAccessTokenHash: next, newRefreshTokenHash: next + "-refresh",
           accessExpiresAt: expiry, refreshExpiresAt: expiry, clientId: client,
         });
+        await adapter.createOAuthTokenPair({ accessTokenHash: "expired-refresh-access", refreshTokenHash: "expired-refresh",
+          clientId, userId: owner.id, scope: "mcp:tools", resource: null,
+          accessExpiresAt: expiry, refreshExpiresAt: "2000-01-01T00:00:00.000Z" });
+        expect(await rotate("expired", "unused")).toBeNull();
+        expect((await adapter.getUserByAccessTokenHash("expired-refresh-access"))?.id).toBe(owner.id);
         expect(await rotate("alpha", "beta")).toBeTruthy();
         expect(await rotate("beta", "gamma")).toBeTruthy();
         expect(await rotate("alpha", "unused", "another-client")).toBeNull();

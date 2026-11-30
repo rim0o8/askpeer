@@ -3,7 +3,7 @@ CREATE INDEX idx_oauth_tokens_family_live ON oauth_tokens(family_id) WHERE revok
 
 -- SQLite executes this with the replacement UPDATE, including rollback.
 CREATE TRIGGER oauth_refresh_predecessor AFTER UPDATE OF access_token_hash ON oauth_tokens
-WHEN OLD.refresh_token_hash IS NOT NULL AND OLD.access_token_hash <> NEW.access_token_hash
+WHEN OLD.refresh_token_hash IS NOT NULL
 BEGIN
   INSERT INTO oauth_tokens (
     access_token_hash, refresh_token_hash, family_id, client_id, user_id, scope, resource,

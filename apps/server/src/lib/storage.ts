@@ -714,7 +714,6 @@ export class InMemoryStorageAdapter implements StorageAdapter {
       found.refreshExpiresAt &&
       new Date(found.refreshExpiresAt).getTime() <= Date.now()
     ) {
-      found.revoked = true;
       return null;
     }
     if (this.oauthTokens.has(input.newAccessTokenHash) ||
