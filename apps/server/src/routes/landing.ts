@@ -825,7 +825,7 @@ export function renderLandingHtml(opts: {
               Want automatic background syncing of local Claude Code / Codex / Cursor JSONL transcripts and <code>owner/repo</code> GitHub collaborator rooms? Install the optional MIT CLI:
             </div>
             <div class="term-block" style="color:#e4e4e7;">
-              <div style="color:#6ee7b7;">$ curl -fsSL ${canonical}/<wbr>install.sh | sh</div>
+              <div style="color:#6ee7b7;">$ curl -fsSL ${canonical}<wbr>/install.sh | sh</div>
               <div style="color:var(--muted);margin-top:6px;">$ npx askpeer@latest init &amp;&amp; askpeer sync</div>
             </div>
             <div style="margin-top:12px;color:var(--dim);font-size:11.5px;">
