@@ -131,3 +131,47 @@ describe("local secret redaction (packages/cli/src/redact.ts)", () => {
     );
   });
 });
+
+it("retains CLI allowlisted environment values even when the value is nontrivial", () => {
+  const keys = [
+    "NODE_ENV", "PORT", "HOST", "HOSTNAME", "TZ", "LANG", "LC_ALL", "LOG_LEVEL",
+    "CI", "DEBUG", "VERBOSE", "TERM", "COLORTERM", "SHELL", "EDITOR", "ASKPEER_BASE_URL",
+    "NEXT_RUNTIME", "VERCEL_ENV", "VERCEL_REGION", "NEXT_PUBLIC_APP_NAME", "NEXT_PUBLIC_BASE_URL",
+  ];
+  for (const key of keys) {
+    const assignment = key + ' = "sample setting"';
+    expect(redactText(assignment), key).toBe(assignment);
+  }
+});
+
+it("holds the entropy decision boundaries for synthetic symbol histograms", () => {
+  // N distinct symbols, with D of them repeated once, have entropy
+  // log2(N + D) - 2D/(N + D). Reordering keeps this entropy fixed.
+  const symbols = "g0Hj1Kl2Mn3Pq4Rs5Tu6Vw7Xy8Za9BCDEF";
+  for (let distinct = 18; distinct <= symbols.length; distinct++) {
+    for (let doubles = 0; doubles <= distinct; doubles++) {
+      const sequence = symbols.slice(0, distinct) + symbols.slice(0, doubles);
+      if (sequence.length < 32) continue;
+      const entropy = Math.log2(sequence.length) - 2 * doubles / sequence.length;
+      const grouped = [...sequence].sort().join("");
+      for (const [fixture, threshold] of [[sequence, 4.25], [grouped, 4.45]] as const) {
+        expect(redactText(fixture), JSON.stringify({ distinct, doubles, threshold }))
+          .toBe(entropy >= threshold ? "[REDACTED]" : fixture);
+      }
+    }
+  }
+});
+
+it("uses the hexadecimal entropy cutoff for long synthetic hex strings", () => {
+  const alphabet = "0123456789abcdef";
+  for (let distinct = 10; distinct <= 16; distinct++) {
+    const digits = alphabet.slice(0, distinct);
+    for (let extra = 0; extra <= distinct; extra++) {
+      const fixture = digits.repeat(5) + digits.slice(0, extra);
+      const n = fixture.length;
+      const entropy = Math.log2(n) -
+        (extra * 6 * Math.log2(6) + (distinct - extra) * 5 * Math.log2(5)) / n;
+      expect(redactText(fixture)).toBe(entropy >= 3.5 ? "[REDACTED]" : fixture);
+    }
+  }
+});
