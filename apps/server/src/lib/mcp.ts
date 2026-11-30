@@ -9,7 +9,7 @@ import {
   PeerRoomClient,
   type DurableObjectNamespaceLike,
 } from "./peer-room-do.js";
-import { redactServerDeep, redactServerText } from "./redact.js";
+import { redactServerText } from "./redact.js";
 import {
   normalizeRepoSlug,
   type DecisionMemoryRecord,
@@ -834,10 +834,10 @@ export async function handleMcpRpcMessage(
           });
         }
 
-        const rawTitle =
-          typeof args.title === "string" && args.title.trim()
-            ? args.title.trim()
-            : rawSummary.split("\n")[0]!.slice(0, 100);
+        const summary = redactServerText(rawSummary);
+        const title = typeof args.title === "string" && args.title.trim()
+          ? redactServerText(args.title.trim()).slice(0, 300)
+          : summary.split("\n", 1)[0]!.slice(0, 100);
         const rawBranch =
           typeof args.branch === "string" && args.branch.trim()
             ? args.branch.trim()
@@ -856,16 +856,14 @@ export async function handleMcpRpcMessage(
         const rawRepo = typeof args.repo === "string" ? args.repo.trim() : "";
 
         // Mandatory server-side secret scrubbing BEFORE persistence!
-        const scrubbed = redactServerDeep({
-          title: rawTitle.slice(0, 300),
-          summary: rawSummary.slice(0, 4000),
-          decisions: rawDecisions.slice(0, 30).map((d) => d.slice(0, 600)),
-          openQuestions: rawOpenQuestions
-            .slice(0, 30)
-            .map((q) => q.slice(0, 600)),
-          files: rawFiles.slice(0, 80).map((f) => f.slice(0, 400)),
-          branch: rawBranch.slice(0, 200),
-        });
+        const scrubbed = {
+          title,
+          summary: summary.slice(0, 4000),
+          decisions: rawDecisions.slice(0, 30).map(d => redactServerText(d).slice(0, 600)),
+          openQuestions: rawOpenQuestions.slice(0, 30).map(q => redactServerText(q).slice(0, 600)),
+          files: rawFiles.slice(0, 80).map(f => redactServerText(f).slice(0, 400)),
+          branch: redactServerText(rawBranch).slice(0, 200),
+        };
 
         // Repo-scoped share (when repo explicitly given without session_id)
         if (rawRepo && !rawSessionId) {
