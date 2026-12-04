@@ -61,8 +61,8 @@ it("adopts complete untracked schemas once and leaves partial ones pending", () 
 
 it("keeps a Worker without its D1 binding out of service", async () => {
   const { default: worker } = await import("../src/worker.js");
-  expect((await worker.request("http://localhost/readyz")).status).toBe(503);
-  expect((await worker.request("http://localhost/healthz")).status).toBe(200);
+  expect((await worker.fetch(new Request("http://localhost/readyz"))).status).toBe(503);
+  expect((await worker.fetch(new Request("http://localhost/healthz"))).status).toBe(200);
 });
 
 it.each(["absent", "wrong definition", "valid"])("verifies the family index with a complete ledger: %s", (index) => {

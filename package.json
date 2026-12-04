@@ -13,7 +13,8 @@
     "test": "pnpm --filter askpeer test && pnpm --filter @askpeer/server test",
     "typecheck": "pnpm --filter askpeer typecheck && pnpm --filter @askpeer/server typecheck",
     "dev": "pnpm --filter @askpeer/server dev",
-    "test:browser": "pnpm --filter @askpeer/server build && node --test apps/server/test/browser/*.test.mjs"
+    "test:browser": "pnpm --filter @askpeer/server build && node --test apps/server/test/browser/*.test.mjs",
+    "test:worker": "node --test apps/server/test/worker/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

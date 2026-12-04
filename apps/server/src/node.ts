@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createAskpeerApp } from "./app.js";
+import { resolveByteRange } from "./lib/byte-range.js";
 
 const port = Number.parseInt(process.env.PORT || "8787", 10);
 const hostname = process.env.HOST || "0.0.0.0";
@@ -43,18 +44,16 @@ function tryServeLocalMedia(request: Request): Response | null {
     "X-Content-Type-Options": "nosniff",
   };
 
-  const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
-  if (range && (range[1] || range[2])) {
-    const [, rawStart, rawEnd] = range;
-    const total = stat.size;
-    const start = rawStart ? Number(rawStart) : Math.max(0, total - Number(rawEnd));
-    const end = rawStart && rawEnd ? Math.min(Number(rawEnd), total - 1) : total - 1;
-    if (start > end || start >= total) {
-      return new Response(null, {
-        status: 416,
-        headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
-      });
-    }
+  const total = stat.size;
+  const range = resolveByteRange(request.headers.get("range"), total);
+  if (range === "unsatisfiable") {
+    return new Response(null, {
+      status: 416,
+      headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+    });
+  }
+  if (range) {
+    const { start, end } = range;
     const chunkLength = end - start + 1;
     const headers = {
       ...baseHeaders,
