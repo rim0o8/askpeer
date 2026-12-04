@@ -1,5 +1,8 @@
-/** A syntactically valid single byte range: `first-last`, `first-` or `-suffix`. */
-export type ByteRangeSpec = { first: number; last?: number } | { suffix: number };
+/**
+ * A syntactically valid single byte range: `first-last`, `first-` or `-suffix`. Positions are
+ * BigInt so bounds of any length compare exactly (Number would round them).
+ */
+export type ByteRangeSpec = { first: bigint; last?: bigint } | { suffix: bigint };
 
 /**
  * A single `Range: bytes=` request resolved against a representation of `size` bytes.
@@ -18,21 +21,24 @@ export function parseByteRange(header: string | null | undefined): ByteRangeSpec
   const match = SINGLE_RANGE.exec(header ?? "");
   if (!match) return null;
   const [, rawFirst, rawLast] = match;
-  if (!rawFirst) return rawLast ? { suffix: Number(rawLast) } : null;
-  const first = Number(rawFirst);
+  if (!rawFirst) return rawLast ? { suffix: BigInt(rawLast) } : null;
+  const first = BigInt(rawFirst);
   if (!rawLast) return { first };
-  const last = Number(rawLast);
-  // A last position before the first is invalid (§14.1.1), not unsatisfiable.
+  const last = BigInt(rawLast);
+  // A last position before the first is invalid (§14.1.1), not unsatisfiable, at any magnitude.
   return last < first ? null : { first, last };
 }
 
 export function resolveRangeSpec(spec: ByteRangeSpec | null, size: number): ResolvedByteRange {
   if (!spec) return null;
+  const total = BigInt(size);
   if ("suffix" in spec) {
-    return spec.suffix > 0 && size > 0 ? { start: Math.max(0, size - spec.suffix), end: size - 1 } : "unsatisfiable";
+    if (spec.suffix === 0n || total === 0n) return "unsatisfiable";
+    return { start: spec.suffix >= total ? 0 : size - Number(spec.suffix), end: size - 1 };
   }
-  if (spec.first >= size) return "unsatisfiable";
-  return { start: spec.first, end: Math.min(spec.last ?? size - 1, size - 1) };
+  if (spec.first >= total) return "unsatisfiable";
+  const end = spec.last === undefined || spec.last >= total ? size - 1 : Number(spec.last);
+  return { start: Number(spec.first), end };
 }
 
 export function resolveByteRange(header: string | null | undefined, size: number): ResolvedByteRange {

@@ -27,9 +27,10 @@
     "start": "node dist/node.js",
     "build:lib": "tsup src/index.ts src/worker.ts src/node.ts --format esm --dts --clean --target es2022",
     "build:worker": "esbuild src/worker.ts --bundle --minify --format=esm --target=es2022 --conditions=workerd,worker,browser --outfile=dist/worker.js --allow-overwrite",
-    "build": "pnpm run build:lib && pnpm run build:worker",
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "build": "pnpm run assets && pnpm run build:lib && pnpm run build:worker",
+    "test": "pnpm run assets && vitest run",
+    "typecheck": "pnpm run assets && tsc --noEmit",
+    "assets": "node scripts/build-assets.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
@@ -37,6 +38,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@noble/hashes": "1.8.0",
     "@types/node": "^24.0.0",
     "esbuild": "^0.28.2",
     "tsup": "^9.0.0",

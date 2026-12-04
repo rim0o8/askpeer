@@ -968,6 +968,9 @@ describe("portable Hono server (@askpeer/server)", () => {
       path.resolve(__dirname, "../wrangler.jsonc"),
       "utf8",
     );
-    expect(wranglerJsonc).toContain('"directory": "./public"');
+    // Static Assets serves build/assets, which the Worker build step snapshots from public/.
+    expect(wranglerJsonc).toContain('"directory": "./build/assets"');
+    expect(fs.readFileSync(path.resolve(__dirname, "../scripts/build-assets.mjs"), "utf8"))
+      .toContain('export const SOURCE_DIR = path.join(serverDir, "public");');
   });
 });

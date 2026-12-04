@@ -1,16 +1,18 @@
 // End-to-end byte ranges against the Worker as wrangler dev builds and runs it, with the
-// same Static Assets routing as production (`assets.run_worker_first`).
+// same Static Assets routing as production (`assets.run_worker_first`) and the same build
+// step: build/assets and its manifest are generated from a fixture copy of public/.
 // pnpm install --frozen-lockfile && pnpm exec playwright-core install chromium
 // pnpm test:worker   (WRANGLER="path/to/wrangler" reuses a local wrangler instead of pnpm dlx)
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
+import { ASSETS_DIR, buildAssets } from "../../scripts/build-assets.mjs";
 
 const serverDir = fileURLToPath(new URL("../../", import.meta.url));
 const poster = readFileSync(path.join(serverDir, "public/media/askpeer-lp-demo-poster.webp"));
@@ -19,6 +21,7 @@ const POSTER = "/media/askpeer-lp-demo-poster.webp";
 const VIDEO = "/media/askpeer-lp-demo.mp4";
 const NESTED = "/media/nested/deeper/clip.bin";
 const clip = Buffer.from(Array.from({ length: 9000 }, (_, i) => i % 251));
+const HUGE = "9".repeat(351);
 
 async function freePort() {
   const server = createServer().listen(0, "127.0.0.1");
@@ -34,13 +37,14 @@ let scratch;
 
 before(async () => {
   const [port, inspectorPort] = [await freePort(), await freePort()];
-  // Serve a copy of public/ plus a nested file, so files can change while the Worker runs.
+  // Snapshot a copy of public/ plus a nested file into build/assets, as the build step does.
   scratch = mkdtempSync(path.join(tmpdir(), "askpeer-wrangler-"));
   cpSync(path.join(serverDir, "public"), path.join(scratch, "public"), { recursive: true });
   mkdirSync(path.join(scratch, "public/media/nested/deeper"), { recursive: true });
   writeFileSync(path.join(scratch, "public", NESTED), clip);
+  buildAssets({ dev: true, source: path.join(scratch, "public") });
   const args = ["dev", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", String(inspectorPort),
-    "--persist-to", path.join(scratch, "state"), "--assets", path.join(scratch, "public")];
+    "--persist-to", path.join(scratch, "state")];
   const [command, prefix] = process.env.WRANGLER ? [process.env.WRANGLER, []] : ["pnpm", ["dlx", "wrangler@4.169.1"]];
   wrangler = spawn(command, [...prefix, ...args], { cwd: serverDir, stdio: ["ignore", "pipe", "pipe"], detached: true });
   let log = "";
@@ -60,6 +64,7 @@ before(async () => {
 after(() => {
   if (wrangler?.exitCode === null) process.kill(-wrangler.pid, "SIGTERM");
   if (scratch) rmSync(scratch, { recursive: true, force: true });
+  buildAssets(); // leave build/ as a production build of public/
 });
 
 async function request(pathname, method, headers = {}) {
@@ -107,7 +112,7 @@ test("serves exact single byte ranges with 206 and Content-Range, in any unit ca
 
 test("serves the full body for absent, malformed and reversed ranges and 416 for unsatisfiable ones", async () => {
   for (const range of [undefined, "bytes=", "bytes=-", "bytes=0x10-20", "bytes=1e2-", "bytes=0-5,8-12", "bytes=-2junk",
-    "bytes=17-2", "BYTES=17-2", "items=0-5"]) {
+    "bytes=17-2", "BYTES=17-2", "items=0-5", "bytes=9007199254740993-9007199254740992", `bytes=${HUGE}1-${HUGE}0`]) {
     const { response, body } = await getAndHead(POSTER, range === undefined ? {} : { Range: range });
     assert.equal(response.status, 200, String(range));
     assert.equal(response.headers.get("content-range"), null, String(range));
@@ -116,7 +121,7 @@ test("serves the full body for absent, malformed and reversed ranges and 416 for
     assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable", String(range));
     assert.ok(body.equals(poster), String(range));
   }
-  for (const range of ["bytes=-0", "BYTES=-0", "bytes=" + poster.length + "-", "bytes=99999999-"]) {
+  for (const range of ["bytes=-0", "BYTES=-0", "bytes=" + poster.length + "-", "bytes=99999999-", `bytes=${HUGE}-`]) {
     const { response, body } = await getAndHead(POSTER, { Range: range });
     assert.equal(response.status, 416, range);
     assert.equal(response.headers.get("content-range"), `bytes */${poster.length}`, range);
@@ -146,7 +151,7 @@ test("evaluates If-None-Match lists and *, If-Match and If-Range against the ass
   assert.equal((await getAndHead(POSTER, { Range: "bytes=0-15", "If-Match": '"x"' })).response.status, 412);
 });
 
-test("serves ranges for percent-encoded, doubled-slash and nested paths and for files changed while running", async () => {
+test("serves ranges for percent-encoded, doubled-slash and nested paths", async () => {
   for (const pathname of ["/media/%61skpeer-lp-demo-poster.webp", "/%6Dedia/askpeer-lp-demo-poster.webp", "//media//askpeer-lp-demo-poster.webp"]) {
     const { response, body } = await getAndHead(pathname, { Range: "bytes=-16" });
     assert.equal(response.status, 206, pathname);
@@ -159,24 +164,41 @@ test("serves ranges for percent-encoded, doubled-slash and nested paths and for 
     assert.equal(response.headers.get("content-range"), "bytes 8990-8999/9000", pathname);
     assert.ok(body.equals(clip.subarray(8990)), pathname);
   }
-  for (const size of [9010, 8990]) {
-    const changed = Buffer.from(Array.from({ length: size }, (_, i) => (i * 7) % 256));
-    writeFileSync(path.join(scratch, "public", NESTED), changed);
-    const deadline = Date.now() + 30_000;
-    while ((await request(NESTED, "HEAD")).response.headers.get("content-length") !== String(size)) {
-      assert.ok(Date.now() < deadline, "wrangler dev did not pick up the changed asset");
-      await new Promise(resolve => setTimeout(resolve, 200));
-    }
-    for (const [range, start, end] of [["bytes=-10", size - 10, size - 1], ["bytes=100-199", 100, 199], [`bytes=${size - 5}-`, size - 5, size - 1]]) {
-      const { response, body } = await getAndHead(NESTED, { Range: range });
-      assert.equal(response.status, 206, `${size} ${range}`);
-      assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${size}`, `${size} ${range}`);
-      assert.ok(body.equals(changed.subarray(start, end + 1)), `${size} ${range}`);
-    }
-    assert.equal((await getAndHead(NESTED, { Range: `bytes=${size}-` })).response.status, 416);
-  }
   const missing = await getAndHead("/media/missing.bin", { Range: "bytes=0-15" });
   assert.equal(missing.response.status, 404);
+});
+
+test("edits made mid-request never pair new bytes with old range metadata", async () => {
+  const served = path.join(ASSETS_DIR, VIDEO);
+  const source = path.join(scratch, "public", VIDEO);
+  for (const range of ["bytes=0-", "bytes=1000000-", "bytes=-2000000"]) {
+    const response = await fetch(origin + VIDEO, { headers: { Range: range } });
+    assert.equal(response.status, 206, range);
+    const contentRange = response.headers.get("content-range");
+    const [, start, end, total] = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange).map(Number);
+    assert.equal(total, video.length, range);
+    const reader = response.body.getReader();
+    const chunks = [(await reader.read()).value];
+
+    // Mid-response: change the source file, and try to change the served file in place and by rename.
+    writeFileSync(source, Buffer.concat([Buffer.from("edited"), video]));
+    // The snapshot is read-only (root ignores file modes, so only check as a normal user).
+    if (process.getuid?.() !== 0) {
+      assert.throws(() => writeFileSync(served, Buffer.from("edited")), { code: "EACCES" }, range);
+      writeFileSync(path.join(scratch, "replacement.mp4"), Buffer.from("edited"));
+      assert.throws(() => renameSync(path.join(scratch, "replacement.mp4"), served), { code: "EACCES" }, range);
+    }
+
+    for (let r = await reader.read(); !r.done; r = await reader.read()) chunks.push(r.value);
+    const body = Buffer.concat(chunks);
+    assert.equal(body.length, end - start + 1, range);
+    assert.ok(body.equals(video.subarray(start, end + 1)), `${range} bytes match ${contentRange}`);
+  }
+  // Later requests still pair the served bytes with their own size.
+  const after = await getAndHead(VIDEO, { Range: "bytes=-16" });
+  assert.equal(after.response.headers.get("content-range"), `bytes ${video.length - 16}-${video.length - 1}/${video.length}`);
+  assert.ok(after.body.equals(video.subarray(-16)));
+  writeFileSync(source, video);
 });
 
 test("Chromium seeks the MP4 demo with partial responses", async () => {

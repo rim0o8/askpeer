@@ -1,6 +1,9 @@
 import { parseByteRange, resolveRangeSpec } from "./byte-range.js";
 import { encodeMediaPath } from "./media-path.js";
 
+/** Decoded asset path → size and the asset server's ETag (without quotes) for those exact bytes. */
+export type AssetManifest = Record<string, { size: number; etag: string }>;
+
 /** The subset of the Workers Static Assets binding (`env.ASSETS`) used here. */
 export interface AssetsBinding {
   fetch(request: Request): Promise<Response>;
@@ -15,31 +18,33 @@ const CONDITIONAL_HEADERS = ["range", "if-range", "if-match", "if-none-match", "
  * Serve a static asset with conditional requests and single byte ranges (RFC 9110 §13–14).
  *
  * Workers Static Assets ignores Range, only answers If-None-Match for a single exact ETag,
- * and its responses to the Worker carry no Content-Length. So the asset is fetched with a
- * plain GET; If-Match, If-None-Match and If-Range are evaluated against its ETag; and the
- * size needed for Content-Range is taken from Content-Length when present, or otherwise
- * measured by reading that response's body without buffering it. Sizes are never cached:
- * under wrangler dev an edited file keeps its old ETag, so only the bytes themselves are
- * trusted. The ranged body is then cut from a second fetch that must carry the same ETag
- * (on Cloudflare a content hash), or the full body is served with 200 instead. GET and HEAD
- * produce the same status and headers in every case.
+ * and its responses to the Worker carry no Content-Length. So each request makes exactly one
+ * plain GET to the asset server and:
+ * - evaluates If-Match, If-None-Match and If-Range against the response's ETag;
+ * - takes the size from the build-time `manifest` only when the response's ETag equals the
+ *   ETag recorded for those exact bytes (a content hash on Cloudflare). Any other version is
+ *   served whole with 200 and without range metadata, so a size can never describe other bytes;
+ * - cuts a range from that one response body, reading only up to the end of the range.
+ * The body is never scanned to learn its size. GET and HEAD produce the same status and
+ * headers in every case.
  *
  * `pathname` is the decoded path from `mediaAssetPath`.
  */
-export async function serveAssetWithRanges(request: Request, assets: AssetsBinding, pathname: string): Promise<Response> {
+export async function serveAssetWithRanges(
+  request: Request,
+  assets: AssetsBinding,
+  pathname: string,
+  manifest: AssetManifest,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return assets.fetch(request);
-  return serve(request, assets, pathname, true);
-}
-
-async function serve(request: Request, assets: AssetsBinding, pathname: string, allowRange: boolean): Promise<Response> {
   const head = request.method === "HEAD";
+
   const url = new URL(request.url);
   url.pathname = encodeMediaPath(pathname);
   const forwarded = new Headers(request.headers);
   for (const name of CONDITIONAL_HEADERS) forwarded.delete(name);
-  const fetchAsset = () => assets.fetch(new Request(url, { method: "GET", headers: forwarded }));
-
-  let asset = await fetchAsset();
+  const asset = await assets.fetch(new Request(url, { method: "GET", headers: forwarded }));
   if (asset.status !== 200) return withExactLength(asset, head);
 
   const etag = asset.headers.get("etag");
@@ -57,34 +62,34 @@ async function serve(request: Request, assets: AssetsBinding, pathname: string, 
     return new Response(null, { status: 304, headers });
   }
 
+  const recorded = Object.hasOwn(manifest, pathname) ? manifest[pathname]! : null;
+  if (recorded === null || etag !== `"${recorded.etag}"`) {
+    // Not the version the build recorded: serve it whole, without range metadata. The body
+    // passes through a plain stream so neither GET nor HEAD states an unverified length.
+    if (head || !asset.body) {
+      await asset.body?.cancel();
+      return new Response(null, { status: 200, headers });
+    }
+    return new Response(asset.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>()), { status: 200, headers });
+  }
+
+  const size = recorded.size;
   headers.set("Accept-Ranges", "bytes");
   const range = request.headers.get("range");
-  const spec = allowRange && range !== null && ifRangeMatches(request.headers.get("if-range"), etag)
-    ? parseByteRange(range)
+  const resolved = range !== null && ifRangeMatches(request.headers.get("if-range"), etag)
+    ? resolveRangeSpec(parseByteRange(range), size)
     : null;
 
-  if (!spec) {
-    // A full GET body passes through untouched; the runtime sends its exact length.
-    if (!head) return new Response(asset.body, { status: 200, headers });
-    headers.set("Content-Length", String(await sizeOf(asset)));
-    return new Response(null, { status: 200, headers });
-  }
-
-  let size = contentLength(asset);
-  if (size === null) {
-    size = await sizeOf(asset);
-    if (!head) {
-      // The measurement consumed the body; cut the range from the same version or not at all.
-      asset = await fetchAsset();
-      if (asset.status !== 200 || etag === null || asset.headers.get("etag") !== etag) {
-        await asset.body?.cancel();
-        return serve(request, assets, pathname, false);
-      }
+  if (resolved === null) {
+    headers.set("Content-Length", String(size));
+    if (head || !asset.body) {
+      await asset.body?.cancel();
+      return new Response(null, { status: 200, headers });
     }
+    return new Response(asset.body, { status: 200, headers });
   }
 
-  const resolved = resolveRangeSpec(spec, size);
-  if (resolved === null || resolved === "unsatisfiable") {
+  if (resolved === "unsatisfiable") {
     await asset.body?.cancel();
     headers.set("Content-Range", `bytes */${size}`);
     headers.set("Content-Length", "0");
@@ -98,7 +103,8 @@ async function serve(request: Request, assets: AssetsBinding, pathname: string, 
     await asset.body?.cancel();
     return new Response(null, { status: 206, headers });
   }
-  return new Response(sliceStream(asset.body, resolved.start, length, resolved.end === size - 1), { status: 206, headers });
+  const body = sliceStream(asset.body, resolved.start, length, resolved.end === size - 1, waitUntil);
+  return new Response(body, { status: 206, headers });
 }
 
 /** Non-200 responses (404 etc.) are small; buffer them so GET and HEAD carry the same Content-Length. */
@@ -107,27 +113,6 @@ async function withExactLength(asset: Response, head: boolean): Promise<Response
   const headers = new Headers(asset.headers);
   headers.set("Content-Length", String(body.length));
   return new Response(head ? null : body, { status: asset.status, headers });
-}
-
-function contentLength(asset: Response): number | null {
-  const length = asset.headers.get("content-length");
-  return length !== null && /^\d+$/.test(length) ? Number(length) : null;
-}
-
-/** The body's size: its Content-Length, or measured by reading (and consuming) the body without buffering it. */
-async function sizeOf(asset: Response): Promise<number> {
-  const known = contentLength(asset);
-  if (known !== null) {
-    await asset.body?.cancel();
-    return known;
-  }
-  let size = 0;
-  if (asset.body) {
-    const reader = asset.body.getReader();
-    for (let r = await reader.read(); !r.done; r = await reader.read()) size += r.value.byteLength;
-    reader.releaseLock();
-  }
-  return size;
 }
 
 function entityTags(header: string): string[] | "*" {
@@ -152,49 +137,109 @@ function ifRangeMatches(ifRange: string | null, etag: string | null): boolean {
 }
 
 /**
- * Pass through bytes [start, start + length) of `source`, reading only as far as the end of
- * the range and cancelling the rest. Memory stays bounded by one source chunk. If the body
- * ever disagreed with the measured size, the stream errors rather than completing with the
- * wrong bytes.
+ * Pass through bytes [start, start + length) of `source`, reading the asset only up to the
+ * end of the range and cancelling the rest; memory stays bounded by one 1 MiB buffer.
+ *
+ * Where the runtime offers a BYOB reader (Workers' asset bodies are byte streams), the prefix
+ * is dropped through one reused buffer that stops exactly at `start`. A range that runs to the
+ * end of the asset (`toEnd`, e.g. Chromium's `bytes=N-`) then hands the rest of the body to a
+ * native pipe, and a bounded range is read in exact pieces. Other streams use plain chunks.
+ * The ETag check guarantees the body has the recorded size; if it were ever shorter, the
+ * stream errors rather than completing with missing bytes.
  */
-function sliceStream(source: ReadableStream<Uint8Array>, start: number, length: number, atEnd: boolean): ReadableStream<Uint8Array> {
-  const reader = source.getReader();
-  let skip = start;
-  let remaining = length;
-  const slice = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.error(new Error("Asset body ended before the requested range."));
-          return;
-        }
-        if (skip >= value.byteLength) {
-          skip -= value.byteLength;
-          continue;
-        }
-        const end = skip + remaining;
-        const chunk = value.subarray(skip, end);
-        skip = 0;
-        remaining -= chunk.byteLength;
-        controller.enqueue(chunk);
-        if (remaining > 0) return;
-        if (atEnd && (end < value.byteLength || !(await reader.read()).done)) {
-          controller.error(new Error("Asset body is longer than its measured size."));
-          await reader.cancel();
-          return;
-        }
-        controller.close();
-        await reader.cancel();
-        return;
-      }
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  }, { highWaterMark: 0 });
-
+function sliceStream(
+  source: ReadableStream<Uint8Array>,
+  start: number,
+  length: number,
+  toEnd: boolean,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): ReadableStream<Uint8Array> {
   // On Workers, FixedLengthStream makes the runtime send Content-Length instead of chunked encoding.
   const FixedLength = (globalThis as { FixedLengthStream?: FixedLengthStreamConstructor }).FixedLengthStream;
-  return FixedLength ? slice.pipeThrough(new FixedLength(length)) : slice;
+  const { readable, writable } = FixedLength ? new FixedLength(length) : new TransformStream<Uint8Array, Uint8Array>();
+  let byob: ReadableStreamBYOBReader | null = null;
+  try {
+    byob = source.getReader({ mode: "byob" });
+  } catch {
+    // Not a byte stream.
+  }
+  const pump = byob ? pumpBytes(source, byob, writable, start, length, toEnd) : pumpChunks(source, writable, start, length);
+  waitUntil?.(pump);
+  return readable;
+}
+
+const BUFFER_SIZE = 1 << 20;
+const ENDED_EARLY = "Asset body ended before the requested range.";
+
+async function pumpBytes(
+  source: ReadableStream<Uint8Array>,
+  reader: ReadableStreamBYOBReader,
+  writable: WritableStream<Uint8Array>,
+  start: number,
+  length: number,
+  toEnd: boolean,
+): Promise<void> {
+  try {
+    let buffer = new Uint8Array(Math.max(1, Math.min(BUFFER_SIZE, start)));
+    for (let left = start; left > 0;) {
+      const { done, value } = await reader.read(new Uint8Array(buffer.buffer, 0, Math.min(buffer.byteLength, left)));
+      if (done || !value) throw new Error(ENDED_EARLY);
+      left -= value.byteLength;
+      buffer = new Uint8Array(value.buffer);
+    }
+    if (toEnd) {
+      // The rest of the body is exactly the rest of the range.
+      reader.releaseLock();
+      await source.pipeTo(writable);
+      return;
+    }
+    const writer = writable.getWriter();
+    try {
+      for (let left = length; left > 0;) {
+        // A fresh buffer per piece: a written chunk belongs to the response until it is sent.
+        const { done, value } = await reader.read(new Uint8Array(Math.min(BUFFER_SIZE, left)));
+        if (done || !value) throw new Error(ENDED_EARLY);
+        left -= value.byteLength;
+        await writer.write(value);
+      }
+      await writer.close();
+    } catch (error) {
+      await writer.abort(error).catch(() => {});
+      throw error;
+    }
+    await reader.cancel();
+  } catch (error) {
+    await reader.cancel(error).catch(() => {});
+    await writable.abort(error).catch(() => {});
+  }
+}
+
+async function pumpChunks(
+  source: ReadableStream<Uint8Array>,
+  writable: WritableStream<Uint8Array>,
+  start: number,
+  length: number,
+): Promise<void> {
+  const reader = source.getReader();
+  const writer = writable.getWriter();
+  try {
+    let skip = start;
+    for (let left = length; left > 0;) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error(ENDED_EARLY);
+      if (skip >= value.byteLength) {
+        skip -= value.byteLength;
+        continue;
+      }
+      const piece = value.subarray(skip, skip + left);
+      skip = 0;
+      left -= piece.byteLength;
+      await writer.write(piece);
+    }
+    await writer.close();
+    await reader.cancel();
+  } catch (error) {
+    await writer.abort(error).catch(() => {});
+    await reader.cancel(error).catch(() => {});
+  }
 }

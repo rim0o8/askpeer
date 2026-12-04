@@ -1,23 +1,29 @@
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { resolveByteRange } from "../src/lib/byte-range.js";
-import worker from "../src/worker.js";
+import type { AssetManifest } from "../src/lib/media-assets.js";
+import { createWorker } from "../src/worker.js";
+// @ts-expect-error -- plain ESM build script shared with the Worker build hook
+import { buildAssets, productionEtag } from "../scripts/build-assets.mjs";
 
-// In production, Workers Static Assets ignores Range. The Worker runs first and cuts byte
-// ranges itself; these tests drive the Worker entrypoint with a binding that behaves like
-// the asset server as the Worker sees it.
+// In production, Workers Static Assets ignores Range and sends the Worker no Content-Length.
+// The Worker runs first and cuts byte ranges itself, using sizes from a build-time manifest
+// only when the asset's ETag (a content hash) matches. These tests drive the Worker
+// entrypoint with a binding that behaves like the asset server as the Worker sees it.
 
 const mediaDir = path.resolve(__dirname, "../public/media");
 const poster = readFileSync(path.join(mediaDir, "askpeer-lp-demo-poster.webp"));
 const video = readFileSync(path.join(mediaDir, "askpeer-lp-demo.mp4"));
 const CHUNK = 4096;
 const POSTER = "/media/askpeer-lp-demo-poster.webp";
+const VIDEO = "/media/askpeer-lp-demo.mp4";
 const IMMUTABLE = "public, max-age=31536000, immutable";
+const HUGE = "9".repeat(351);
 
 type Asset = { bytes: Uint8Array; type: string };
-const etagOf = (bytes: Uint8Array) => `"${createHash("sha256").update(bytes).digest("hex").slice(0, 32)}"`;
+const contentEtag = (bytes: Uint8Array, route: string): string => `"${productionEtag(bytes, route)}"`;
+const etagOf = (bytes: Uint8Array) => contentEtag(bytes, bytes === video ? VIDEO : POSTER);
 
 // Same per-segment decoding and slash collapsing as the asset server.
 const decodePath = (pathname: string) => pathname.split("/").map(segment => {
@@ -27,25 +33,26 @@ const decodePath = (pathname: string) => pathname.split("/").map(segment => {
 /**
  * Mimics the Static Assets binding as seen from the Worker: no Range support, no
  * Content-Length header (the runtime adds it only when serializing), percent-decoded
- * lookups, and If-None-Match handled only for a single exact ETag.
+ * lookups, If-None-Match handled only for a single exact ETag, and content-hash ETags.
+ * `manifest` describes the files as a build would have recorded them.
  */
-function fakeAssets(extra: Record<string, Asset> = {}, { etagByPath = false } = {}) {
+function fakeAssets(extra: Record<string, Asset> = {}, { byteStream = false } = {}) {
   const files = new Map<string, Asset>([
     [POSTER, { bytes: poster, type: "image/webp" }],
-    ["/media/askpeer-lp-demo.mp4", { bytes: video, type: "video/mp4" }],
+    [VIDEO, { bytes: video, type: "video/mp4" }],
     ...Object.entries(extra),
   ]);
+  const manifest: AssetManifest = Object.fromEntries([...files].map(([route, { bytes }]) =>
+    [route, { size: bytes.length, etag: productionEtag(bytes, route) }]));
   const stats = { fetches: 0, pulled: 0, cancelled: 0, requests: [] as Request[] };
   const binding = {
-    onFetch: undefined as undefined | ((n: number) => void),
     async fetch(request: Request) {
       stats.fetches++;
       stats.requests.push(request);
-      binding.onFetch?.(stats.fetches);
-      const file = files.get(decodePath(new URL(request.url).pathname));
+      const route = decodePath(new URL(request.url).pathname);
+      const file = files.get(route);
       if (!file) return new Response(null, { status: 404 });
-      // wrangler dev derives ETags from the path and build-time mtime, so an edited file keeps its ETag.
-      const etag = etagByPath ? etagOf(new TextEncoder().encode(request.url)) : etagOf(file.bytes);
+      const etag = contentEtag(file.bytes, route);
       const headers = new Headers({
         "Content-Type": file.type, ETag: etag, "Cache-Control": IMMUTABLE, "X-Content-Type-Options": "nosniff",
       });
@@ -53,8 +60,10 @@ function fakeAssets(extra: Record<string, Asset> = {}, { etagByPath = false } = 
       if (request.method === "HEAD") return new Response(null, { status: 200, headers });
       const bytes = file.bytes;
       let offset = 0;
+      // Workers' asset bodies are byte streams (BYOB readers work); test both kinds.
       const body = new ReadableStream<Uint8Array>({
-        pull(controller) {
+        ...(byteStream ? { type: "bytes" as const } : {}),
+        pull(controller: ReadableStreamDefaultController<Uint8Array> | ReadableByteStreamController) {
           if (offset >= bytes.length) return controller.close();
           const chunk = new Uint8Array(bytes.subarray(offset, offset + CHUNK));
           offset += chunk.length;
@@ -62,17 +71,27 @@ function fakeAssets(extra: Record<string, Asset> = {}, { etagByPath = false } = 
           controller.enqueue(chunk);
         },
         cancel() { stats.cancelled++; },
-      }, { highWaterMark: 0 });
+      } as UnderlyingDefaultSource<Uint8Array>, { highWaterMark: 0 });
       return new Response(body, { status: 200, headers });
     },
   };
-  return { binding, stats, files };
+  return { binding, stats, files, manifest };
 }
 
+let defaultWorker: { fetch(request: Request, env?: object): Response | Promise<Response> };
+beforeAll(async () => {
+  buildAssets(); // build/asset-manifest.json with production ETags, as a deploy writes it
+  defaultWorker = (await import("../src/worker.js")).default;
+});
+
+/** Sends one request through the Worker entrypoint; every media request makes exactly one asset fetch. */
 async function send(assets: ReturnType<typeof fakeAssets>, pathname: string, init: RequestInit = {}) {
+  const fetches = assets.stats.fetches;
   // No DB binding: media must not depend on the D1 readiness gate.
-  const response = await worker.fetch(new Request("https://askpeer.dev" + pathname, init), { ASSETS: assets.binding });
-  return { response, body: Buffer.from(await response.arrayBuffer()) };
+  const response = await createWorker(assets.manifest).fetch(new Request("https://askpeer.dev" + pathname, init), { ASSETS: assets.binding });
+  const body = Buffer.from(await response.arrayBuffer());
+  expect(assets.stats.fetches - fetches, `asset fetches for ${pathname}`).toBeLessThanOrEqual(1);
+  return { response, body };
 }
 const get = (pathname: string, init: RequestInit = {}) => {
   const assets = fakeAssets();
@@ -88,7 +107,7 @@ async function getAndHead(pathname: string, headers: Record<string, string>, ass
   // Off Workers a streamed full GET body has no explicit Content-Length; the runtime adds it.
   const strip = (r: Response) => [...r.headers].filter(([k]) => !(k === "content-length" && r.status === 200));
   expect(strip(h.response), label).toEqual(strip(g.response));
-  if (g.response.status === 200 || g.response.status === 206) {
+  if (g.response.status === 206 || (g.response.status === 200 && h.response.headers.has("content-length"))) {
     expect(Number(h.response.headers.get("content-length")), label).toBe(g.body.length);
   }
   expect(h.body.length, label).toBe(0);
@@ -106,6 +125,16 @@ describe("resolveByteRange", () => {
     expect(resolveByteRange("bytes=100-50", 100)).toBeNull();
     expect(resolveByteRange("bytes=-0", 100)).toBe("unsatisfiable");
   });
+
+  it("compares bounds exactly at any size, so large reversed ranges stay invalid", () => {
+    expect(resolveByteRange("bytes=9007199254740993-9007199254740992", 100)).toBeNull();
+    expect(resolveByteRange(`bytes=${HUGE}1-${HUGE}0`, 100)).toBeNull();
+    expect(resolveByteRange(`bytes=${HUGE}-${HUGE}`, 100)).toBe("unsatisfiable");
+    expect(resolveByteRange("bytes=9007199254740992-9007199254740993", 100)).toBe("unsatisfiable");
+    expect(resolveByteRange(`bytes=5-${HUGE}`, 100)).toEqual({ start: 5, end: 99 });
+    expect(resolveByteRange(`bytes=-${HUGE}`, 100)).toEqual({ start: 0, end: 99 });
+    expect(resolveByteRange(`bytes=0000000000000000000005-0000000000000000000004`, 100)).toBeNull();
+  });
 });
 
 describe("Worker /media/* byte ranges", () => {
@@ -118,7 +147,8 @@ describe("Worker /media/* byte ranges", () => {
 
   it("serves the full body with 200 for absent, empty, malformed, reversed and multi-range headers", async () => {
     for (const range of [undefined, "bytes=", "bytes=-", "bytes=0x10-20", "bytes=1e2-", "bytes=+5-", "bytes=1-2-3",
-      "bytes=0-5,8-12", "bytes=-2junk", "bytes=1-2.3", "items=0-5", "bytes=17-2", "BYTES=17-2"]) {
+      "bytes=0-5,8-12", "bytes=-2junk", "bytes=1-2.3", "items=0-5", "bytes=17-2", "BYTES=17-2",
+      "bytes=9007199254740993-9007199254740992", `bytes=${HUGE}1-${HUGE}0`]) {
       const { response, body } = await getAndHead(POSTER, range === undefined ? {} : { Range: range });
       expect(response.status, `${range}`).toBe(200);
       expect(response.headers.get("content-range")).toBeNull();
@@ -136,7 +166,7 @@ describe("Worker /media/* byte ranges", () => {
     for (const [header, start, end] of [["bytes=0-15", 0, 15], ["BYTES=0-15", 0, 15], ["ByTeS=-16", n - 16, n - 1],
       ["bytes=2-5", 2, 5], ["bytes=05-08", 5, 8], ["bytes=7-7", 7, 7], ["bytes=100-", 100, n - 1], ["bytes=0-", 0, n - 1],
       ["bytes=1-999999", 1, n - 1], ["bytes=-16", n - 16, n - 1], ["bytes=-1", n - 1, n - 1], ["bytes=-" + n, 0, n - 1],
-      ["bytes=-" + (n + 1), 0, n - 1], ["bytes=4095-4096", 4095, 4096], ["bytes=" + (n - 1) + "-", n - 1, n - 1]] as const) {
+      ["bytes=-" + (n + 1), 0, n - 1], [`bytes=3-${HUGE}`, 3, n - 1], [`bytes=-${HUGE}`, 0, n - 1], ["bytes=4095-4096", 4095, 4096], ["bytes=" + (n - 1) + "-", n - 1, n - 1]] as const) {
       const { response, body } = await getAndHead(POSTER, { Range: header });
       expect(response.status, header).toBe(206);
       expect(response.headers.get("content-range")).toBe(`bytes ${start}-${end}/${n}`);
@@ -149,7 +179,7 @@ describe("Worker /media/* byte ranges", () => {
   });
 
   it("answers unsatisfiable ranges with 416 and bytes */size", async () => {
-    for (const header of ["bytes=-0", "BYTES=-0", "bytes=" + poster.length + "-", "bytes=99999999-", "bytes=99999999-99999999"]) {
+    for (const header of ["bytes=-0", "BYTES=-0", "bytes=" + poster.length + "-", "bytes=99999999-", "bytes=99999999-99999999", `bytes=${HUGE}-`]) {
       const { response, body } = await getAndHead(POSTER, { Range: header });
       expect(response.status, header).toBe(416);
       expect(response.headers.get("content-range")).toBe(`bytes */${poster.length}`);
@@ -228,61 +258,68 @@ describe("Worker /media/* byte ranges", () => {
 
   it("keeps paths that decode outside /media/ away from the asset binding", async () => {
     for (const pathname of ["/media/..%2F..%2Fwrangler.jsonc", "/media/%2e%2e/%2e%2e/package.json", "/mediax/a.webp"]) {
-      const { response, stats } = await get(pathname, { headers: { Range: "bytes=0-15" } });
-      expect(stats.fetches, pathname).toBe(0);
+      const assets = fakeAssets();
+      const response = await defaultWorker.fetch(new Request("https://askpeer.dev" + pathname, { headers: { Range: "bytes=0-15" } }), { ASSETS: assets.binding });
+      expect(assets.stats.fetches, pathname).toBe(0);
       expect([200, 206]).not.toContain(response.status);
     }
   });
 
-  for (const etagByPath of [false, true]) {
-    it(`derives sizes from the asset bytes, so a changed file gets a correct Content-Range (ETag ${etagByPath ? "unchanged" : "changed"})`, async () => {
-      const assets = fakeAssets({ "/media/changing.bin": { bytes: new Uint8Array(1000).fill(1), type: "application/octet-stream" } }, { etagByPath });
-      let first = await send(assets, "/media/changing.bin", { headers: { Range: "bytes=-10" } });
-      expect(first.response.headers.get("content-range")).toBe("bytes 990-999/1000");
-      for (const size of [1010, 990]) {
-        const bytes = new Uint8Array(size).map((_, i) => i % 256);
-        assets.files.set("/media/changing.bin", { bytes, type: "application/octet-stream" });
-        for (const range of ["bytes=-10", "bytes=" + (size - 5) + "-", "bytes=100-199"]) {
-          const { response, body } = await getAndHead("/media/changing.bin", { Range: range }, assets);
-          const start = range === "bytes=-10" ? size - 10 : range === "bytes=100-199" ? 100 : size - 5;
-          const end = range === "bytes=100-199" ? 199 : size - 1;
-          expect(response.status, `${size} ${range}`).toBe(206);
-          expect(response.headers.get("content-range")).toBe(`bytes ${start}-${end}/${size}`);
-          expect([...body]).toEqual([...bytes.subarray(start, end + 1)]);
-        }
-        const full = await getAndHead("/media/changing.bin", {}, assets);
-        expect(full.body.length).toBe(size);
-        expect((await send(assets, "/media/changing.bin", { headers: { Range: `bytes=${size}-` } })).response.status).toBe(416);
-      }
-      first = await send(assets, "/media/changing.bin", { headers: { Range: "bytes=0-0" } });
-      expect(first.response.headers.get("content-range")).toBe("bytes 0-0/990");
-    });
-  }
-
-  it("falls back to the full new body with 200 when the asset changes while its size is measured", async () => {
-    const before = new Uint8Array(500).fill(7);
-    const after = new Uint8Array(800).fill(9);
-    const assets = fakeAssets({ "/media/racing.bin": { bytes: before, type: "application/octet-stream" } });
-    assets.binding.onFetch = n => { if (n === 2) assets.files.set("/media/racing.bin", { bytes: after, type: "application/octet-stream" }); };
-    const { response, body } = await send(assets, "/media/racing.bin", { headers: { Range: "bytes=-10" } });
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-range")).toBeNull();
-    expect(response.headers.get("etag")).toBe(etagOf(after));
-    expect(body.equals(Buffer.from(after))).toBe(true);
+  it("uses the generated manifest in the deployed entrypoint", async () => {
+    const assets = fakeAssets();
+    const response = await defaultWorker.fetch(new Request("https://askpeer.dev" + POSTER, { headers: { Range: "bytes=-16" } }), { ASSETS: assets.binding });
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-range")).toBe(`bytes ${poster.length - 16}-${poster.length - 1}/${poster.length}`);
+    expect(Buffer.from(await response.arrayBuffer()).equals(poster.subarray(-16))).toBe(true);
+    expect(assets.stats.fetches).toBe(1);
   });
 
-  it("measures the size without buffering, then reads the slice only up to the end of the range", async () => {
-    const assets = fakeAssets();
-    const pulls: number[] = [];
-    assets.binding.onFetch = () => pulls.push(assets.stats.pulled);
-    const { response, body } = await send(assets, "/media/askpeer-lp-demo.mp4", { headers: { Range: "bytes=1000000-1010000" } });
-    expect(response.status).toBe(206);
-    expect(response.headers.get("content-range")).toBe(`bytes 1000000-1010000/${video.length}`);
-    expect(body.equals(video.subarray(1000000, 1010001))).toBe(true);
-    expect(assets.stats.fetches).toBe(2);
-    expect(pulls[1]).toBe(video.length);
-    expect(assets.stats.pulled - pulls[1]!).toBeLessThanOrEqual(1010001 + CHUNK);
-    expect(assets.stats.cancelled).toBe(1);
+  it("uses a manifest size only when the asset's ETag matches it, otherwise serves 200 without range metadata", async () => {
+    const original = new Uint8Array(1000).map((_, i) => i % 256);
+    const assets = fakeAssets({ "/media/changing.bin": { bytes: original, type: "application/octet-stream" } });
+    expect((await getAndHead("/media/changing.bin", { Range: "bytes=-10" }, assets)).response.headers.get("content-range")).toBe("bytes 990-999/1000");
+    for (const size of [1010, 990, 1000]) {
+      // New bytes (even of the same size) carry a new content-hash ETag the manifest does not have.
+      const bytes = new Uint8Array(size).map((_, i) => (i * 7 + 1) % 256);
+      assets.files.set("/media/changing.bin", { bytes, type: "application/octet-stream" });
+      for (const headers of [{} as Record<string, string>, { Range: "bytes=-10" }, { Range: "bytes=100-199" }, { Range: `bytes=${size}-` }, { Range: "bytes=0-" }]) {
+        const { response, body } = await getAndHead("/media/changing.bin", headers, assets);
+        const label = `${size} ${JSON.stringify(headers)}`;
+        expect(response.status, label).toBe(200);
+        expect(response.headers.get("content-range"), label).toBeNull();
+        expect(response.headers.get("accept-ranges"), label).toBeNull();
+        expect(response.headers.get("content-length"), label).toBeNull();
+        expect(response.headers.get("etag"), label).toBe(contentEtag(bytes, "/media/changing.bin"));
+        expect(body.equals(Buffer.from(bytes)), label).toBe(true);
+      }
+    }
+    // Files the build did not record are served the same way.
+    const unrecorded = fakeAssets({ "/media/new.bin": { bytes: original, type: "application/octet-stream" } });
+    delete unrecorded.manifest["/media/new.bin"];
+    const { response, body } = await getAndHead("/media/new.bin", { Range: "bytes=0-15" }, unrecorded);
+    expect(response.status).toBe(200);
+    expect(body.length).toBe(1000);
+  });
+
+  for (const byteStream of [false, true]) it(`reads each range from a single asset fetch, only up to the end of the range, and never scans HEAD bodies (${byteStream ? "BYOB" : "chunk"} reader)`, async () => {
+    for (const [range, start, end] of [["bytes=0-0", 0, 0], ["bytes=4095-4096", 4095, 4096], ["bytes=100-3000000", 100, 3000000],["bytes=0-65535", 0, 65535], ["bytes=7602176-", 7602176, video.length - 1],
+      ["bytes=8000000-8000063", 8000000, 8000063], ["bytes=-16", video.length - 16, video.length - 1]] as const) {
+      const assets = fakeAssets({}, { byteStream });
+      const { response, body } = await send(assets, VIDEO, { headers: { Range: range } });
+      expect(response.status, range).toBe(206);
+      expect(response.headers.get("content-range")).toBe(`bytes ${start}-${end}/${video.length}`);
+      expect(body.equals(video.subarray(start, end + 1))).toBe(true);
+      expect(assets.stats.fetches).toBe(1);
+      expect(assets.stats.pulled, range).toBeLessThanOrEqual(Math.min(video.length, end + 1 + CHUNK));
+
+      const head = fakeAssets({}, { byteStream });
+      await send(head, VIDEO, { method: "HEAD", headers: { Range: range } });
+      expect(head.stats.fetches).toBe(1);
+      expect(head.stats.pulled, `HEAD ${range}`).toBeLessThanOrEqual(CHUNK);
+    }
+    const full = fakeAssets();
+    await send(full, VIDEO, { method: "HEAD" });
+    expect(full.stats.pulled).toBeLessThanOrEqual(CHUNK);
   });
 
   it("passes missing media through as 404 with matching GET and HEAD headers", async () => {
