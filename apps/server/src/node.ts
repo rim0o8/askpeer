@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createAskpeerApp } from "./app.js";
 import { resolveByteRange } from "./lib/byte-range.js";
+import { mediaAssetPath } from "./lib/media-path.js";
 
 const port = Number.parseInt(process.env.PORT || "8787", 10);
 const hostname = process.env.HOST || "0.0.0.0";
@@ -22,11 +23,10 @@ const STATIC_MIME: Record<string, string> = {
 
 function tryServeLocalMedia(request: Request): Response | null {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
-  const url = new URL(request.url);
-  if (!url.pathname.startsWith("/media/")) return null;
+  const media = mediaAssetPath(new URL(request.url).pathname);
+  if (media === null) return null;
 
-  const rel = path.normalize(url.pathname).replace(/^(\.\.[/\\])+/, "");
-  const filePath = path.join(publicDir, rel);
+  const filePath = path.join(publicDir, media);
   if (!filePath.startsWith(path.join(publicDir, "media") + path.sep)) {
     return null;
   }

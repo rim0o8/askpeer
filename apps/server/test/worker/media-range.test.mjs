@@ -4,7 +4,7 @@
 // pnpm test:worker   (WRANGLER="path/to/wrangler" reuses a local wrangler instead of pnpm dlx)
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -17,6 +17,8 @@ const poster = readFileSync(path.join(serverDir, "public/media/askpeer-lp-demo-p
 const video = readFileSync(path.join(serverDir, "public/media/askpeer-lp-demo.mp4"));
 const POSTER = "/media/askpeer-lp-demo-poster.webp";
 const VIDEO = "/media/askpeer-lp-demo.mp4";
+const NESTED = "/media/nested/deeper/clip.bin";
+const clip = Buffer.from(Array.from({ length: 9000 }, (_, i) => i % 251));
 
 async function freePort() {
   const server = createServer().listen(0, "127.0.0.1");
@@ -28,13 +30,17 @@ async function freePort() {
 
 let wrangler;
 let origin;
-let persist;
+let scratch;
 
 before(async () => {
   const [port, inspectorPort] = [await freePort(), await freePort()];
-  persist = mkdtempSync(path.join(tmpdir(), "askpeer-wrangler-"));
+  // Serve a copy of public/ plus a nested file, so files can change while the Worker runs.
+  scratch = mkdtempSync(path.join(tmpdir(), "askpeer-wrangler-"));
+  cpSync(path.join(serverDir, "public"), path.join(scratch, "public"), { recursive: true });
+  mkdirSync(path.join(scratch, "public/media/nested/deeper"), { recursive: true });
+  writeFileSync(path.join(scratch, "public", NESTED), clip);
   const args = ["dev", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", String(inspectorPort),
-    "--persist-to", persist];
+    "--persist-to", path.join(scratch, "state"), "--assets", path.join(scratch, "public")];
   const [command, prefix] = process.env.WRANGLER ? [process.env.WRANGLER, []] : ["pnpm", ["dlx", "wrangler@4.169.1"]];
   wrangler = spawn(command, [...prefix, ...args], { cwd: serverDir, stdio: ["ignore", "pipe", "pipe"], detached: true });
   let log = "";
@@ -53,65 +59,124 @@ before(async () => {
 
 after(() => {
   if (wrangler?.exitCode === null) process.kill(-wrangler.pid, "SIGTERM");
-  if (persist) rmSync(persist, { recursive: true, force: true });
+  if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
-async function request(pathname, method, range) {
-  const response = await fetch(origin + pathname, { method, headers: range === undefined ? {} : { Range: range } });
+async function request(pathname, method, headers = {}) {
+  const response = await fetch(origin + pathname, { method, headers });
   return { response, body: Buffer.from(await response.arrayBuffer()) };
 }
 
-test("serves exact single byte ranges with 206 and Content-Range", async () => {
+/**
+ * Sends GET and HEAD; both must have the same status and wire headers, and HEAD no body.
+ * Date and the hop-by-hop Connection/Keep-Alive headers (wrangler dev closes HEAD connections) are transport, not the Worker's.
+ */
+async function getAndHead(pathname, headers = {}) {
+  const g = await request(pathname, "GET", headers);
+  const h = await request(pathname, "HEAD", headers);
+  const label = `${pathname} ${JSON.stringify(headers)}`;
+  const wire = r => [...r.headers].filter(([name]) => !["date", "connection", "keep-alive"].includes(name));
+  assert.equal(h.response.status, g.response.status, label);
+  assert.deepEqual(wire(h.response), wire(g.response), label);
+  assert.equal(h.body.length, 0, label);
+  if (g.response.headers.has("content-length")) assert.equal(Number(g.response.headers.get("content-length")), g.body.length, label);
+  return g;
+}
+
+test("serves exact single byte ranges with 206 and Content-Range, in any unit case", async () => {
   const n = poster.length;
-  for (const [range, start, end] of [["bytes=0-15", 0, 15], ["bytes=-16", n - 16, n - 1], ["bytes=100-", 100, n - 1],
-    ["bytes=05-08", 5, 8], ["bytes=1-999999", 1, n - 1], ["bytes=-" + (n + 1), 0, n - 1], ["bytes=" + (n - 1) + "-", n - 1, n - 1]]) {
-    for (const method of ["GET", "HEAD"]) {
-      const { response, body } = await request(POSTER, method, range);
-      const label = `${method} ${range}`;
-      assert.equal(response.status, 206, label);
-      assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${n}`, label);
-      assert.equal(response.headers.get("content-length"), String(end - start + 1), label);
-      assert.equal(response.headers.get("accept-ranges"), "bytes", label);
-      assert.equal(response.headers.get("content-type"), "image/webp", label);
-      assert.match(response.headers.get("etag") ?? "", /^"[0-9a-f]{32}"$/, label);
-      assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable", label);
-      assert.equal(response.headers.get("x-content-type-options"), "nosniff", label);
-      assert.ok(body.equals(method === "GET" ? poster.subarray(start, end + 1) : Buffer.alloc(0)), label);
-    }
+  for (const [range, start, end] of [["bytes=0-15", 0, 15], ["BYTES=0-15", 0, 15], ["ByTeS=-16", n - 16, n - 1],
+    ["bytes=-16", n - 16, n - 1], ["bytes=100-", 100, n - 1], ["bytes=0-", 0, n - 1], ["bytes=05-08", 5, 8], ["bytes=7-7", 7, 7],
+    ["bytes=1-999999", 1, n - 1], ["bytes=-" + (n + 1), 0, n - 1], ["bytes=" + (n - 1) + "-", n - 1, n - 1]]) {
+    const { response, body } = await getAndHead(POSTER, { Range: range });
+    assert.equal(response.status, 206, range);
+    assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${n}`, range);
+    assert.equal(response.headers.get("content-length"), String(end - start + 1), range);
+    assert.equal(response.headers.get("accept-ranges"), "bytes", range);
+    assert.equal(response.headers.get("content-type"), "image/webp", range);
+    assert.match(response.headers.get("etag") ?? "", /^"[0-9a-f]{32}"$/, range);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable", range);
+    assert.equal(response.headers.get("x-content-type-options"), "nosniff", range);
+    assert.ok(body.equals(poster.subarray(start, end + 1)), range);
   }
-  const tail = await request(VIDEO, "GET", "bytes=8000000-8000099");
+  const tail = await getAndHead(VIDEO, { Range: "bytes=8000000-8000099" });
   assert.equal(tail.response.status, 206);
   assert.equal(tail.response.headers.get("content-range"), `bytes 8000000-8000099/${video.length}`);
   assert.ok(tail.body.equals(video.subarray(8000000, 8000100)));
 });
 
-test("serves the full body for absent, empty and malformed ranges and 416 for unsatisfiable ones", async () => {
-  for (const range of [undefined, "bytes=", "bytes=-", "bytes=0x10-20", "bytes=1e2-", "bytes=0-5,8-12", "bytes=-2junk"]) {
-    for (const method of ["GET", "HEAD"]) {
-      const { response, body } = await request(POSTER, method, range);
-      const label = `${method} ${range}`;
-      assert.equal(response.status, 200, label);
-      assert.equal(response.headers.get("content-range"), null, label);
-      assert.equal(response.headers.get("content-length"), String(poster.length), label);
-      assert.equal(response.headers.get("accept-ranges"), "bytes", label);
-      assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable", label);
-      assert.ok(body.equals(method === "GET" ? poster : Buffer.alloc(0)), label);
-    }
+test("serves the full body for absent, malformed and reversed ranges and 416 for unsatisfiable ones", async () => {
+  for (const range of [undefined, "bytes=", "bytes=-", "bytes=0x10-20", "bytes=1e2-", "bytes=0-5,8-12", "bytes=-2junk",
+    "bytes=17-2", "BYTES=17-2", "items=0-5"]) {
+    const { response, body } = await getAndHead(POSTER, range === undefined ? {} : { Range: range });
+    assert.equal(response.status, 200, String(range));
+    assert.equal(response.headers.get("content-range"), null, String(range));
+    assert.equal(response.headers.get("content-length"), String(poster.length), String(range));
+    assert.equal(response.headers.get("accept-ranges"), "bytes", String(range));
+    assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable", String(range));
+    assert.ok(body.equals(poster), String(range));
   }
-  for (const range of ["bytes=-0", "bytes=" + poster.length + "-", "bytes=99999999-"]) {
-    for (const method of ["GET", "HEAD"]) {
-      const { response, body } = await request(POSTER, method, range);
-      assert.equal(response.status, 416, `${method} ${range}`);
-      assert.equal(response.headers.get("content-range"), `bytes */${poster.length}`);
+  for (const range of ["bytes=-0", "BYTES=-0", "bytes=" + poster.length + "-", "bytes=99999999-"]) {
+    const { response, body } = await getAndHead(POSTER, { Range: range });
+    assert.equal(response.status, 416, range);
+    assert.equal(response.headers.get("content-range"), `bytes */${poster.length}`, range);
+    assert.equal(body.length, 0, range);
+  }
+});
+
+test("evaluates If-None-Match lists and *, If-Match and If-Range against the asset's ETag", async () => {
+  const etag = (await request(POSTER, "HEAD")).response.headers.get("etag");
+  for (const inm of [etag, `W/${etag}`, `"other", ${etag}`, "*"]) {
+    for (const range of [undefined, "bytes=0-15", "bytes=99999999-"]) {
+      const headers = range ? { "If-None-Match": inm, Range: range } : { "If-None-Match": inm };
+      const { response, body } = await getAndHead(POSTER, headers);
+      assert.equal(response.status, 304, JSON.stringify(headers));
+      assert.equal(response.headers.get("etag"), etag);
       assert.equal(body.length, 0);
     }
   }
-  const etag = (await request(POSTER, "HEAD")).response.headers.get("etag");
-  const conditional = await fetch(origin + POSTER, { headers: { Range: "bytes=0-15", "If-None-Match": etag } });
-  assert.equal(conditional.status, 304);
-  const stale = await fetch(origin + POSTER, { headers: { Range: "bytes=0-15", "If-Range": '"stale"' } });
-  assert.equal(stale.status, 200);
-  assert.equal((await stale.arrayBuffer()).byteLength, poster.length);
+  assert.equal((await getAndHead(POSTER, { "If-None-Match": '"other"', Range: "bytes=0-15" })).response.status, 206);
+  assert.equal((await getAndHead(POSTER, { Range: "bytes=0-15", "If-Range": etag })).response.status, 206);
+  for (const ifRange of ['"stale"', `W/${etag}`, "Wed, 21 Oct 2015 07:28:00 GMT"]) {
+    const { response, body } = await getAndHead(POSTER, { Range: "bytes=0-15", "If-Range": ifRange });
+    assert.equal(response.status, 200, ifRange);
+    assert.equal(body.length, poster.length, ifRange);
+  }
+  assert.equal((await getAndHead(POSTER, { Range: "bytes=0-15", "If-Match": `"x", ${etag}` })).response.status, 206);
+  assert.equal((await getAndHead(POSTER, { Range: "bytes=0-15", "If-Match": '"x"' })).response.status, 412);
+});
+
+test("serves ranges for percent-encoded, doubled-slash and nested paths and for files changed while running", async () => {
+  for (const pathname of ["/media/%61skpeer-lp-demo-poster.webp", "/%6Dedia/askpeer-lp-demo-poster.webp", "//media//askpeer-lp-demo-poster.webp"]) {
+    const { response, body } = await getAndHead(pathname, { Range: "bytes=-16" });
+    assert.equal(response.status, 206, pathname);
+    assert.equal(response.headers.get("content-range"), `bytes ${poster.length - 16}-${poster.length - 1}/${poster.length}`, pathname);
+    assert.ok(body.equals(poster.subarray(-16)), pathname);
+  }
+  for (const pathname of [NESTED, "/media/nested/%64eeper/clip.bin"]) {
+    const { response, body } = await getAndHead(pathname, { Range: "bytes=8990-" });
+    assert.equal(response.status, 206, pathname);
+    assert.equal(response.headers.get("content-range"), "bytes 8990-8999/9000", pathname);
+    assert.ok(body.equals(clip.subarray(8990)), pathname);
+  }
+  for (const size of [9010, 8990]) {
+    const changed = Buffer.from(Array.from({ length: size }, (_, i) => (i * 7) % 256));
+    writeFileSync(path.join(scratch, "public", NESTED), changed);
+    const deadline = Date.now() + 30_000;
+    while ((await request(NESTED, "HEAD")).response.headers.get("content-length") !== String(size)) {
+      assert.ok(Date.now() < deadline, "wrangler dev did not pick up the changed asset");
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    for (const [range, start, end] of [["bytes=-10", size - 10, size - 1], ["bytes=100-199", 100, 199], [`bytes=${size - 5}-`, size - 5, size - 1]]) {
+      const { response, body } = await getAndHead(NESTED, { Range: range });
+      assert.equal(response.status, 206, `${size} ${range}`);
+      assert.equal(response.headers.get("content-range"), `bytes ${start}-${end}/${size}`, `${size} ${range}`);
+      assert.ok(body.equals(changed.subarray(start, end + 1)), `${size} ${range}`);
+    }
+    assert.equal((await getAndHead(NESTED, { Range: `bytes=${size}-` })).response.status, 416);
+  }
+  const missing = await getAndHead("/media/missing.bin", { Range: "bytes=0-15" });
+  assert.equal(missing.response.status, 404);
 });
 
 test("Chromium seeks the MP4 demo with partial responses", async () => {
@@ -122,7 +187,7 @@ test("Chromium seeks the MP4 demo with partial responses", async () => {
     page.on("response", response => {
       if (response.url().endsWith(VIDEO) && response.status() === 206) partial.push(response.headers()["content-range"]);
     });
-    await page.goto(origin + "/media/askpeer-lp-demo-poster.webp");
+    await page.goto(origin + POSTER);
     const result = await page.evaluate(async src => {
       const video = document.createElement("video");
       video.muted = true;
