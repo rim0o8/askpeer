@@ -5,8 +5,9 @@
   "compatibility_date": "2025-11-01",
   "build": { "command": "node scripts/worker-build-gate.mjs" },
   "assets": {
-    "directory": "./public",
-    "binding": "ASSETS"
+    "directory": "./build/assets",
+    "binding": "ASSETS",
+    "run_worker_first": true
   },
   "d1_databases": [
     {

@@ -11,3 +11,5 @@ coverage/
 .DS_Store
 .vercel
 .env*.local
+.wrangler/
+apps/server/build/
