@@ -1,7 +1,8 @@
 import { blake3 } from "@noble/hashes/blake3";
 import { bytesToHex } from "@noble/hashes/utils";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cp, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -33,14 +34,59 @@ function files(dir) {
   });
 }
 
-function setMode(dir, fileMode, dirMode) {
-  if (dirMode === 0o755) chmodSync(dir, dirMode);
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) setMode(full, fileMode, dirMode);
-    else chmodSync(full, fileMode);
+function makeDirectoriesRemovable(dir) {
+  try {
+    const stat = lstatSync(dir);
+    if (!stat.isDirectory()) return;
+    if ((stat.mode & 0o700) !== 0o700) chmodSync(dir, stat.mode | 0o700);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) makeDirectoriesRemovable(path.join(dir, entry.name));
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
   }
-  if (dirMode !== 0o755) chmodSync(dir, dirMode);
+}
+
+function removeSnapshot(dir) {
+  makeDirectoriesRemovable(dir);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+function processIsAlive(pid) {
+  const id = Number(pid);
+  if (!Number.isInteger(id) || id < 1 || id > 0x7fffffff) return true;
+  try {
+    process.kill(id, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    if (error.code === "EPERM") return true;
+    throw error;
+  }
+}
+
+function reapSnapshots() {
+  for (const entry of readdirSync(buildDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(buildDir, entry.name);
+    const owner = /^worker-([1-9][0-9]{0,9})-[a-zA-Z0-9]{6}$/.exec(entry.name)?.[1];
+    if (owner) {
+      if (processIsAlive(owner)) continue;
+      try {
+        // A launcher killed by itself can leave its Wrangler process running.
+        const wranglerIsAlive = readdirSync(dir).some(name => {
+          const wrangler = /^wrangler-([1-9][0-9]{0,9})$/.exec(name)?.[1];
+          return wrangler && processIsAlive(wrangler);
+        });
+        if (!wranglerIsAlive) removeSnapshot(dir);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    } else if (entry.name === "assets" || /^worker-[a-zA-Z0-9]{6}$/.test(entry.name)) {
+      // Earlier builds did not record an owner. Make them removable by hand.
+      makeDirectoriesRemovable(dir);
+    }
+  }
 }
 
 function writeManifest(manifestPath, assetsDir, dev) {
@@ -73,27 +119,35 @@ function buildLibraryManifest(source) {
   }
 }
 
-export function createWorkerSnapshot({ dev }) {
+export async function createWorkerSnapshot({ dev, signal }) {
   mkdirSync(buildDir, { recursive: true });
-  const dir = mkdtempSync(path.join(buildDir, "worker-"));
+  reapSnapshots();
+  // Record ownership in the directory name so there is no unowned creation window.
+  const dir = mkdtempSync(path.join(buildDir, `worker-${process.pid}-`));
   const assetsDir = path.join(dir, "assets");
   const entrypoint = path.join(dir, "worker.ts");
-  const cleanup = () => {
-    if (existsSync(assetsDir)) setMode(assetsDir, 0o644, 0o755);
-    rmSync(dir, { recursive: true, force: true });
-  };
+  const cleanup = () => removeSnapshot(dir);
   try {
-    cpSync(SOURCE_DIR, assetsDir, { recursive: true, filter: rejectSymlink });
-    setMode(assetsDir, 0o444, 0o555);
+    await cp(SOURCE_DIR, assetsDir, { recursive: true, filter: file => {
+      signal.throwIfAborted();
+      return rejectSymlink(file);
+    } });
+    signal.throwIfAborted();
+    // On Unix unlink requires writable directories, even for read-only files.
+    makeDirectoriesRemovable(assetsDir);
+    for (const file of files(assetsDir)) chmodSync(file, 0o444);
     writeManifest(path.join(dir, "asset-manifest.json"), assetsDir, dev);
-    writeFileSync(entrypoint, [
+    await writeFile(entrypoint, [
       'import { createWorker } from "../../src/worker-app.js";',
       'import manifest from "./asset-manifest.json";',
       'export { PeerRoomDO } from "../../src/worker-app.js";',
       'export default createWorker(manifest);',
       '',
     ].join("\n"));
-    return { assetsDir, entrypoint, cleanup };
+    return {
+      assetsDir, entrypoint, cleanup,
+      trackWrangler: pid => writeFileSync(path.join(dir, `wrangler-${pid}`), ""),
+    };
   } catch (error) {
     cleanup();
     throw error;

@@ -11,29 +11,47 @@ export async function runWorker(command, args = [], env = process.env) {
   if (args.some(arg => /^(--assets|--config|-c|--cwd)(=|$)/.test(arg) || arg === "--")) {
     throw new Error("The Worker launcher supplies the Wrangler config and asset paths.");
   }
-  const { assetsDir, entrypoint, cleanup } = createWorkerSnapshot({ dev: command === "dev" });
+  const abort = new AbortController();
+  let interruption;
+  let child;
+  let snapshot;
+  const handlers = ["SIGTERM", "SIGINT", "SIGHUP"].map(signal => [signal, () => {
+    interruption ??= signal;
+    abort.abort();
+    child?.kill(signal);
+  }]);
+  for (const [signal, handler] of handlers) process.on(signal, handler);
   try {
-    const wranglerArgs = [command, entrypoint, "--config", WRANGLER_CONFIG, "--assets", assetsDir, ...args];
-    const child = spawn("pnpm", ["dlx", WRANGLER, ...wranglerArgs], {
+    snapshot = await createWorkerSnapshot({ dev: command === "dev", signal: abort.signal });
+    abort.signal.throwIfAborted();
+    const wranglerArgs = [command, snapshot.entrypoint, "--config", WRANGLER_CONFIG, "--assets", snapshot.assetsDir, ...args];
+    child = spawn("pnpm", ["dlx", WRANGLER, ...wranglerArgs], {
       cwd: SERVER_DIR,
       env: { ...env, ASKPEER_WORKER_SNAPSHOT: "1" },
       stdio: "inherit",
     });
-    const interrupt = () => child.kill("SIGINT");
-    const terminate = () => child.kill("SIGTERM");
-    process.on("SIGINT", interrupt);
-    process.on("SIGTERM", terminate);
+    const closed = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code, signal) => resolve({ code, signal }));
+    });
     try {
-      return await new Promise((resolve, reject) => {
-        child.once("error", reject);
-        child.once("close", (code, signal) => resolve(code ?? 128 + constants.signals[signal]));
-      });
-    } finally {
-      process.off("SIGINT", interrupt);
-      process.off("SIGTERM", terminate);
+      if (child.pid) snapshot.trackWrangler(child.pid);
+    } catch (error) {
+      child.kill("SIGTERM");
+      await closed;
+      throw error;
     }
+    const { code, signal } = await closed;
+    return interruption ? 128 + constants.signals[interruption] : code ?? 128 + constants.signals[signal];
+  } catch (error) {
+    if (interruption && error === abort.signal.reason) return 128 + constants.signals[interruption];
+    throw error;
   } finally {
-    cleanup();
+    try {
+      snapshot?.cleanup();
+    } finally {
+      for (const [signal, handler] of handlers) process.off(signal, handler);
+    }
   }
 }
 

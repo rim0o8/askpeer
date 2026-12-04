@@ -3,8 +3,8 @@
 // pnpm install --frozen-lockfile && pnpm exec playwright-core install chromium
 // pnpm test:worker
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -49,17 +49,20 @@ let origin;
 let scratch;
 let devDir;
 
-async function startDev(cwd) {
+async function startDev(cwd, { direct = false } = {}) {
   const [port, inspectorPort] = [await freePort(), await freePort()];
-  const args = ["run", "dev:worker", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", String(inspectorPort),
+  const [command, ...script] = direct ? [process.execPath, "scripts/run-worker.mjs"] : ["pnpm", "run", "dev:worker"];
+  const args = [...script, "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", String(inspectorPort),
     "--persist-to", path.join(cwd, `state-${port}`)];
-  const child = spawn("pnpm", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  const stop = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    await new Promise(resolve => {
-      child.once("close", resolve);
-      process.kill(-child.pid, "SIGTERM");
-    });
+  const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const closed = new Promise(resolve => child.once("close", (code, signal) => resolve({ code, signal })));
+  const stop = async (signal = "SIGTERM", group = true) => {
+    try { process.kill(group ? -child.pid : child.pid, signal); }
+    catch (error) { if (error.code !== "ESRCH") throw error; }
+    const timer = AbortSignal.timeout(5_000);
+    return Promise.race([closed, new Promise((_, reject) => {
+      timer.addEventListener("abort", () => reject(new Error(`Wrangler did not stop after ${signal}`)), { once: true });
+    })]);
   };
   let log = "";
   try {
@@ -88,6 +91,100 @@ before(async () => {
   writeFileSync(path.join(devDir, "public", NESTED), clip);
   wrangler = await startDev(devDir);
   origin = wrangler.origin;
+});
+
+function cleanupFixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), "askpeer-worker-cleanup-"));
+  const cwd = fixture(root);
+  const build = path.join(cwd, "build");
+  t.after(() => {
+    if (existsSync(build)) execFileSync("chmod", ["-R", "u+w", build]);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { cwd, build };
+}
+
+for (const [signal, exitCode] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+  test(`${signal} during snapshot creation removes the partial copy`, t => {
+    const { cwd, build } = cleanupFixture(t);
+    const preload = path.join(cwd, "interrupt.cjs");
+    // Interrupt precisely at the copy boundary in both the synchronous and async implementations.
+    writeFileSync(preload, `
+      const fs = require("node:fs");
+      const promises = require("node:fs/promises");
+      const { syncBuiltinESMExports } = require("node:module");
+      const { setImmediate } = require("node:timers/promises");
+      const [copySync, copy] = [fs.cpSync, promises.cp];
+      function interrupt(source, target) {
+        fs.mkdirSync(target);
+        fs.writeFileSync(target + "/partial", "partial snapshot");
+        process.kill(process.pid, ${JSON.stringify(signal)});
+      }
+      fs.cpSync = (source, target, ...args) => {
+        interrupt(source, target);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        return copySync(source, target, ...args);
+      };
+      promises.cp = async (source, target, ...args) => {
+        interrupt(source, target);
+        await setImmediate();
+        return copy(source, target, ...args);
+      };
+      syncBuiltinESMExports();
+    `);
+    const result = spawnSync(process.execPath, ["scripts/run-worker.mjs"], {
+      cwd, env: { ...env, NODE_OPTIONS: `--require=${preload}` }, timeout: 10_000,
+    });
+    assert.ok(result.status === exitCode || result.signal === signal, String(result.stderr));
+    assert.deepEqual(readdirSync(build), []);
+  });
+}
+
+for (const group of [true, false]) {
+  test(`SIGHUP to the ${group ? "terminal process group" : "launcher alone"} stops dev and cleans up`, async t => {
+    const { cwd, build } = cleanupFixture(t);
+    const dev = await startDev(cwd, { direct: true });
+    try {
+      await dev.stop("SIGHUP", group);
+      assert.deepEqual(readdirSync(build), []);
+      await assert.rejects(fetch(dev.origin + POSTER, { signal: AbortSignal.timeout(2_000) }));
+    } finally {
+      await dev.stop();
+    }
+  });
+}
+
+test("a new invocation reaps a dead owner's snapshot and preserves live snapshots", async t => {
+  const { cwd, build } = cleanupFixture(t);
+  const doomed = await startDev(cwd, { direct: true });
+  const [stale] = readdirSync(build);
+  await doomed.stop("SIGKILL");
+  chmodSync(path.join(build, stale, "assets"), 0o555);
+  const active = await startDev(cwd);
+  try {
+    assert.equal(existsSync(path.join(build, stale)), false);
+    const [live] = readdirSync(build);
+    const next = await startDev(cwd);
+    try {
+      assert.ok(existsSync(path.join(build, live)));
+      const response = await fetch(active.origin + POSTER, { headers: { Range: "bytes=0-3" } });
+      assert.equal(response.status, 206);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), poster.subarray(0, 4));
+    } finally {
+      await next.stop();
+    }
+  } finally {
+    await active.stop();
+  }
+});
+
+test("rm -rf can remove build/ after a launcher is killed", async t => {
+  const { cwd, build } = cleanupFixture(t);
+  const dev = await startDev(cwd, { direct: true });
+  await dev.stop("SIGKILL");
+  assert.ok(readdirSync(build).length > 0);
+  execFileSync("rm", ["-rf", build]);
+  assert.equal(existsSync(build), false);
 });
 
 test("a fresh asset build cannot change bytes served by an already running dev session", async () => {
@@ -298,13 +395,11 @@ test("edits made mid-request never pair new bytes with old range metadata", asyn
     const reader = response.body.getReader();
     const chunks = [(await reader.read()).value];
 
-    // Mid-response: change the source file, and try to change the served file in place and by rename.
+    // Mid-response: change the source file and try to overwrite the served file.
     writeFileSync(source, Buffer.concat([Buffer.from("edited"), video]));
-    // The snapshot is read-only (root ignores file modes, so only check as a normal user).
+    // Snapshot files are read-only (root ignores file modes).
     if (process.getuid?.() !== 0) {
       assert.throws(() => writeFileSync(served, Buffer.from("edited")), { code: "EACCES" }, range);
-      writeFileSync(path.join(scratch, "replacement.mp4"), Buffer.from("edited"));
-      assert.throws(() => renameSync(path.join(scratch, "replacement.mp4"), served), { code: "EACCES" }, range);
     }
 
     for (let r = await reader.read(); !r.done; r = await reader.read()) chunks.push(r.value);

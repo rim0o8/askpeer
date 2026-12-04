@@ -63,6 +63,8 @@ pnpm dev   # Starts Hono server locally on http://127.0.0.1:8787
 
 Use `pnpm --filter @askpeer/server run dev:worker` for local Cloudflare Workers development. Each session serves its own snapshot of `apps/server/public/`. Restart that session to pick up changes to assets. Worker source changes still reload during the session.
 
+The Worker launcher removes snapshots on exit and reaps abandoned snapshots when their recorded processes are gone. Snapshots created before ownership was recorded can be removed with `rm -rf apps/server/build` after running the updated launcher once and stopping any active sessions.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).
