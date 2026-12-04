@@ -61,6 +61,8 @@ pnpm test
 pnpm dev   # Starts Hono server locally on http://127.0.0.1:8787
 ```
 
+Use `pnpm --filter @askpeer/server run dev:worker` for local Cloudflare Workers development. Each session serves its own snapshot of `apps/server/public/`. Restart that session to pick up changes to assets. Worker source changes still reload during the session.
+
 ## License
 
 MIT — see [LICENSE](./LICENSE).
@@ -68,6 +70,8 @@ MIT — see [LICENSE](./LICENSE).
 ## Deploying the refresh-family migration
 
 Use `pnpm --filter @askpeer/server run deploy:worker` with Node 22.13 or newer. The command recognizes fully applied migrations on databases with an empty Wrangler ledger. It checks the schema changes before recording each receipt, applies outstanding D1 migrations, and tests the installed refresh trigger program against disposable local token records. The Wrangler build hook requires this gate for publication.
+
+Use `pnpm --filter @askpeer/server run deploy:worker --dry-run` to bundle the Worker and validate its isolated assets locally. This skips remote D1 operations and publication.
 
 Worker requests check D1 readiness on first use. The token endpoint and `/readyz` repeat the check. An unavailable schema returns HTTP 503 with `temporarily_unavailable`, allowing a client to retry after repair.
 
