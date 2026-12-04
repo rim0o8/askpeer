@@ -30,12 +30,17 @@ it("connects the documented package command and Wrangler publish hook", () => {
   const read = (name: string) => readFileSync(new URL(name, import.meta.url), "utf8");
   const scripts = JSON.parse(read("../package.json")).scripts;
   expect(scripts["deploy:worker"]).toBe("tsx scripts/deploy.ts");
+  expect(scripts["dev:worker"]).toBe("node scripts/run-worker.mjs");
   expect(read("../../../README.md")).toContain("pnpm --filter @askpeer/server run deploy:worker");
   const [, script] = JSON.parse(read("../wrangler.jsonc")).build.command.split(" ");
   const path = fileURLToPath(new URL("../" + script, import.meta.url));
   for (const command of ["deploy", "versions upload", "dev"]) {
-    const result = spawnSync(process.execPath, [path], { env: { WRANGLER_COMMAND: command } });
-    expect(result.status).toBe(command === "dev" ? 0 : 1);
+    const env = { WRANGLER_COMMAND: command };
+    const runHook = (extra: NodeJS.ProcessEnv) => spawnSync(process.execPath, [path], { env: { ...env, ...extra } }).status;
+    expect(runHook({})).toBe(1);
+    expect(runHook({ ASKPEER_WORKER_SNAPSHOT: "1" })).toBe(command === "dev" ? 0 : 1);
+    expect(runHook({ ASKPEER_VERIFIED_DEPLOY: "1" })).toBe(1);
+    expect(runHook({ ASKPEER_WORKER_SNAPSHOT: "1", ASKPEER_VERIFIED_DEPLOY: "1" })).toBe(0);
   }
 });
 

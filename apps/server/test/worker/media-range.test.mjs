@@ -1,18 +1,17 @@
 // End-to-end byte ranges against the Worker as wrangler dev builds and runs it, with the
-// same Static Assets routing as production (`assets.run_worker_first`) and the same build
-// step: build/assets and its manifest are generated from a fixture copy of public/.
+// same launcher and Static Assets routing as production (`assets.run_worker_first`).
 // pnpm install --frozen-lockfile && pnpm exec playwright-core install chromium
-// pnpm test:worker   (WRANGLER="path/to/wrangler" reuses a local wrangler instead of pnpm dlx)
+// pnpm test:worker
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
-import { ASSETS_DIR, buildAssets } from "../../scripts/build-assets.mjs";
+import { productionEtag } from "../../scripts/build-assets.mjs";
 
 const serverDir = fileURLToPath(new URL("../../", import.meta.url));
 const poster = readFileSync(path.join(serverDir, "public/media/askpeer-lp-demo-poster.webp"));
@@ -22,6 +21,20 @@ const VIDEO = "/media/askpeer-lp-demo.mp4";
 const NESTED = "/media/nested/deeper/clip.bin";
 const clip = Buffer.from(Array.from({ length: 9000 }, (_, i) => i % 251));
 const HUGE = "9".repeat(351);
+const env = { ...process.env, WRANGLER_SEND_METRICS: "false" };
+
+function fixture(root) {
+  const cwd = path.join(root, "apps/server");
+  mkdirSync(cwd, { recursive: true });
+  for (const file of ["scripts", "src", "package.json", "tsconfig.json", "wrangler.jsonc", "public"]) {
+    cpSync(path.join(serverDir, file), path.join(cwd, file), { recursive: true });
+  }
+  cpSync(path.join(serverDir, "../../tsconfig.base.json"), path.join(root, "tsconfig.base.json"));
+  mkdirSync(path.join(root, "packages"));
+  symlinkSync(path.join(serverDir, "../../packages/cli"), path.join(root, "packages/cli"), "dir");
+  symlinkSync(path.join(serverDir, "node_modules"), path.join(cwd, "node_modules"), "dir");
+  return cwd;
+}
 
 async function freePort() {
   const server = createServer().listen(0, "127.0.0.1");
@@ -34,37 +47,237 @@ async function freePort() {
 let wrangler;
 let origin;
 let scratch;
+let devDir;
+
+async function startDev(cwd, { direct = false } = {}) {
+  const [port, inspectorPort] = [await freePort(), await freePort()];
+  const [command, ...script] = direct ? [process.execPath, "scripts/run-worker.mjs"] : ["pnpm", "run", "dev:worker"];
+  const args = [...script, "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", String(inspectorPort),
+    "--persist-to", path.join(cwd, `state-${port}`)];
+  const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const closed = new Promise(resolve => child.once("close", (code, signal) => resolve({ code, signal })));
+  const stop = async (signal = "SIGTERM", group = true) => {
+    try { process.kill(group ? -child.pid : child.pid, signal); }
+    catch (error) { if (error.code !== "ESRCH") throw error; }
+    const timer = AbortSignal.timeout(5_000);
+    return Promise.race([closed, new Promise((_, reject) => {
+      timer.addEventListener("abort", () => reject(new Error(`Wrangler did not stop after ${signal}`)), { once: true });
+    })]);
+  };
+  let log = "";
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("wrangler dev did not start:\n" + log)), 180_000);
+      const onData = chunk => {
+        log += chunk;
+        if (/Ready on http/.test(log)) { clearTimeout(timer); resolve(); }
+      };
+      child.stdout.on("data", onData);
+      child.stderr.on("data", onData);
+      child.once("exit", code => { clearTimeout(timer); reject(new Error(`wrangler dev exited ${code}:\n${log}`)); });
+      child.once("error", error => { clearTimeout(timer); reject(error); });
+    });
+  } catch (error) {
+    if (child.pid) await stop();
+    throw error;
+  }
+  return { origin: `http://127.0.0.1:${port}`, stop };
+}
 
 before(async () => {
-  const [port, inspectorPort] = [await freePort(), await freePort()];
-  // Snapshot a copy of public/ plus a nested file into build/assets, as the build step does.
   scratch = mkdtempSync(path.join(tmpdir(), "askpeer-wrangler-"));
-  cpSync(path.join(serverDir, "public"), path.join(scratch, "public"), { recursive: true });
-  mkdirSync(path.join(scratch, "public/media/nested/deeper"), { recursive: true });
-  writeFileSync(path.join(scratch, "public", NESTED), clip);
-  buildAssets({ dev: true, source: path.join(scratch, "public") });
-  const args = ["dev", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", String(inspectorPort),
-    "--persist-to", path.join(scratch, "state")];
-  const [command, prefix] = process.env.WRANGLER ? [process.env.WRANGLER, []] : ["pnpm", ["dlx", "wrangler@4.169.1"]];
-  wrangler = spawn(command, [...prefix, ...args], { cwd: serverDir, stdio: ["ignore", "pipe", "pipe"], detached: true });
-  let log = "";
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("wrangler dev did not start:\n" + log)), 180_000);
-    const onData = chunk => {
-      log += chunk;
-      if (/Ready on http/.test(log)) { clearTimeout(timer); resolve(); }
-    };
-    wrangler.stdout.on("data", onData);
-    wrangler.stderr.on("data", onData);
-    wrangler.once("exit", code => { clearTimeout(timer); reject(new Error(`wrangler dev exited ${code}:\n${log}`)); });
-  });
-  origin = `http://127.0.0.1:${port}`;
+  devDir = fixture(scratch);
+  mkdirSync(path.join(devDir, "public/media/nested/deeper"), { recursive: true });
+  writeFileSync(path.join(devDir, "public", NESTED), clip);
+  wrangler = await startDev(devDir);
+  origin = wrangler.origin;
 });
 
-after(() => {
-  if (wrangler?.exitCode === null) process.kill(-wrangler.pid, "SIGTERM");
+function cleanupFixture(t) {
+  const root = mkdtempSync(path.join(tmpdir(), "askpeer-worker-cleanup-"));
+  const cwd = fixture(root);
+  const build = path.join(cwd, "build");
+  t.after(() => {
+    if (existsSync(build)) execFileSync("chmod", ["-R", "u+w", build]);
+    rmSync(root, { recursive: true, force: true });
+  });
+  return { cwd, build };
+}
+
+for (const [signal, exitCode] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+  test(`${signal} during snapshot creation removes the partial copy`, t => {
+    const { cwd, build } = cleanupFixture(t);
+    const preload = path.join(cwd, "interrupt.cjs");
+    // Interrupt precisely at the copy boundary in both the synchronous and async implementations.
+    writeFileSync(preload, `
+      const fs = require("node:fs");
+      const promises = require("node:fs/promises");
+      const { syncBuiltinESMExports } = require("node:module");
+      const { setImmediate } = require("node:timers/promises");
+      const [copySync, copy] = [fs.cpSync, promises.cp];
+      function interrupt(source, target) {
+        fs.mkdirSync(target);
+        fs.writeFileSync(target + "/partial", "partial snapshot");
+        process.kill(process.pid, ${JSON.stringify(signal)});
+      }
+      fs.cpSync = (source, target, ...args) => {
+        interrupt(source, target);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        return copySync(source, target, ...args);
+      };
+      promises.cp = async (source, target, ...args) => {
+        interrupt(source, target);
+        await setImmediate();
+        return copy(source, target, ...args);
+      };
+      syncBuiltinESMExports();
+    `);
+    const result = spawnSync(process.execPath, ["scripts/run-worker.mjs"], {
+      cwd, env: { ...env, NODE_OPTIONS: `--require=${preload}` }, timeout: 10_000,
+    });
+    assert.ok(result.status === exitCode || result.signal === signal, String(result.stderr));
+    assert.deepEqual(readdirSync(build), []);
+  });
+}
+
+for (const group of [true, false]) {
+  test(`SIGHUP to the ${group ? "terminal process group" : "launcher alone"} stops dev and cleans up`, async t => {
+    const { cwd, build } = cleanupFixture(t);
+    const dev = await startDev(cwd, { direct: true });
+    try {
+      await dev.stop("SIGHUP", group);
+      assert.deepEqual(readdirSync(build), []);
+      await assert.rejects(fetch(dev.origin + POSTER, { signal: AbortSignal.timeout(2_000) }));
+    } finally {
+      await dev.stop();
+    }
+  });
+}
+
+test("a new invocation reaps a dead owner's snapshot and preserves live snapshots", async t => {
+  const { cwd, build } = cleanupFixture(t);
+  const doomed = await startDev(cwd, { direct: true });
+  const [stale] = readdirSync(build);
+  await doomed.stop("SIGKILL");
+  chmodSync(path.join(build, stale, "assets"), 0o555);
+  const active = await startDev(cwd);
+  try {
+    assert.equal(existsSync(path.join(build, stale)), false);
+    const [live] = readdirSync(build);
+    const next = await startDev(cwd);
+    try {
+      assert.ok(existsSync(path.join(build, live)));
+      const response = await fetch(active.origin + POSTER, { headers: { Range: "bytes=0-3" } });
+      assert.equal(response.status, 206);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), poster.subarray(0, 4));
+    } finally {
+      await next.stop();
+    }
+  } finally {
+    await active.stop();
+  }
+});
+
+test("rm -rf can remove build/ after a launcher is killed", async t => {
+  const { cwd, build } = cleanupFixture(t);
+  const dev = await startDev(cwd, { direct: true });
+  await dev.stop("SIGKILL");
+  assert.ok(readdirSync(build).length > 0);
+  execFileSync("rm", ["-rf", build]);
+  assert.equal(existsSync(build), false);
+});
+
+test("a fresh asset build cannot change bytes served by an already running dev session", async () => {
+  const headers = { Range: "bytes=0-3" };
+  const before = await getAndHead(NESTED, headers);
+  assert.equal(before.response.status, 206);
+  assert.deepEqual(before.body, clip.subarray(0, 4));
+  const assertOriginal = async () => {
+    const result = await getAndHead(NESTED, headers);
+    assert.equal(result.response.status, 206);
+    assert.equal(result.response.headers.get("etag"), before.response.headers.get("etag"));
+    assert.equal(result.response.headers.get("content-range"), before.response.headers.get("content-range"));
+    assert.deepEqual(result.body, before.body, "the original ETag and length must still describe the original bytes");
+  };
+
+  const source = path.join(devDir, "public", NESTED);
+  const replacement = Buffer.concat([Buffer.from("new bytes"), clip]);
+  writeFileSync(source, replacement);
+  try {
+    execFileSync("pnpm", ["run", "assets"], { cwd: devDir });
+    await assertOriginal();
+    const second = await startDev(devDir);
+    try {
+      const response = await fetch(second.origin + NESTED, { headers });
+      assert.equal(response.status, 206);
+      assert.notEqual(response.headers.get("etag"), before.response.headers.get("etag"));
+      assert.equal(response.headers.get("content-range"), `bytes 0-3/${replacement.length}`);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), replacement.subarray(0, 4));
+      await assertOriginal();
+    } finally {
+      await second.stop();
+    }
+    await assertOriginal();
+  } finally {
+    writeFileSync(source, clip);
+  }
+});
+
+test("a second deploy can build before the first deploy reads assets without changing its upload", t => {
+  const root = mkdtempSync(path.join(tmpdir(), "askpeer-deploy-race-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = fixture(root);
+
+  const first = Buffer.from("first deploy");
+  const second = Buffer.from("different bytes in the second deploy");
+  const source = path.join(cwd, "public/media/race.bin");
+  const observed = path.join(root, "observed-");
+  writeFileSync(source, first);
+  const deployArgs = ["run", "deploy:worker", "--dry-run", "--outdir"];
+  const preload = path.join(root, "pause.cjs");
+  // The pinned Wrangler hashes the asset files after bundling. Start B at A's first
+  // hash read, wait for B to finish, then let A read the path it chose at startup.
+  writeFileSync(preload, `
+    const fs = require("node:fs");
+    const { execFileSync } = require("node:child_process");
+    const { syncBuiltinESMExports } = require("node:module");
+    const read = fs.readFileSync;
+    let paused = false;
+    fs.readFileSync = (file, ...args) => {
+      if (!paused && process.argv[1]?.endsWith("wrangler-dist/cli.js") &&
+          typeof file === "string" && file.endsWith("/assets/media/race.bin")) {
+        paused = true;
+        const secondRun = process.env.ASKPEER_TEST_SECOND_DEPLOY === "1";
+        if (!secondRun) {
+          fs.writeFileSync(${JSON.stringify(source)}, ${JSON.stringify(second.toString())});
+          const env = { ...process.env, ASKPEER_TEST_SECOND_DEPLOY: "1" };
+          execFileSync("pnpm", ${JSON.stringify([...deployArgs, path.join(root, "second")])}, { env });
+        }
+        const bytes = read(file, ...args);
+        const output = ${JSON.stringify(observed)} + (secondRun ? "second" : "first");
+        fs.writeFileSync(output, JSON.stringify({ file, bytes: bytes.toString("base64") }));
+        return bytes;
+      }
+      return read(file, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const out = path.join(root, "first");
+  execFileSync("pnpm", [...deployArgs, out], { cwd, env: { ...env, NODE_OPTIONS: `--require=${preload}` }, timeout: 60_000 });
+  const bundle = dir => readFileSync(path.join(dir, readdirSync(dir).find(file => file.endsWith(".js"))), "utf8");
+  assert.ok(bundle(out).includes(productionEtag(first, source)), "the first Worker bundled the first manifest");
+  assert.ok(bundle(path.join(root, "second")).includes(productionEtag(second, source)), "the second Worker bundled the second manifest");
+  const firstRead = JSON.parse(readFileSync(observed + "first", "utf8"));
+  const secondRead = JSON.parse(readFileSync(observed + "second", "utf8"));
+  assert.deepEqual(Buffer.from(firstRead.bytes, "base64"), first, "the upload hash must be computed from the first Worker's bytes");
+  assert.deepEqual(Buffer.from(secondRead.bytes, "base64"), second);
+  assert.notEqual(firstRead.file, secondRead.file);
+  assert.deepEqual(readdirSync(path.join(cwd, "build")), [], "both snapshots are removed after Wrangler exits");
+});
+
+after(async () => {
+  await wrangler?.stop();
   if (scratch) rmSync(scratch, { recursive: true, force: true });
-  buildAssets(); // leave build/ as a production build of public/
 });
 
 async function request(pathname, method, headers = {}) {
@@ -169,8 +382,10 @@ test("serves ranges for percent-encoded, doubled-slash and nested paths", async 
 });
 
 test("edits made mid-request never pair new bytes with old range metadata", async () => {
-  const served = path.join(ASSETS_DIR, VIDEO);
-  const source = path.join(scratch, "public", VIDEO);
+  const buildDir = path.join(devDir, "build");
+  const snapshot = readdirSync(buildDir).find(file => file.startsWith("worker-"));
+  const served = path.join(buildDir, snapshot, "assets", VIDEO);
+  const source = path.join(devDir, "public", VIDEO);
   for (const range of ["bytes=0-", "bytes=1000000-", "bytes=-2000000"]) {
     const response = await fetch(origin + VIDEO, { headers: { Range: range } });
     assert.equal(response.status, 206, range);
@@ -180,13 +395,11 @@ test("edits made mid-request never pair new bytes with old range metadata", asyn
     const reader = response.body.getReader();
     const chunks = [(await reader.read()).value];
 
-    // Mid-response: change the source file, and try to change the served file in place and by rename.
+    // Mid-response: change the source file and try to overwrite the served file.
     writeFileSync(source, Buffer.concat([Buffer.from("edited"), video]));
-    // The snapshot is read-only (root ignores file modes, so only check as a normal user).
+    // Snapshot files are read-only (root ignores file modes).
     if (process.getuid?.() !== 0) {
       assert.throws(() => writeFileSync(served, Buffer.from("edited")), { code: "EACCES" }, range);
-      writeFileSync(path.join(scratch, "replacement.mp4"), Buffer.from("edited"));
-      assert.throws(() => renameSync(path.join(scratch, "replacement.mp4"), served), { code: "EACCES" }, range);
     }
 
     for (let r = await reader.read(); !r.done; r = await reader.read()) chunks.push(r.value);

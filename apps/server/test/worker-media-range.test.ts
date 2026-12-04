@@ -4,8 +4,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { resolveByteRange } from "../src/lib/byte-range.js";
 import type { AssetManifest } from "../src/lib/media-assets.js";
 import { createWorker } from "../src/worker.js";
-// @ts-expect-error -- plain ESM build script shared with the Worker build hook
-import { buildAssets, productionEtag } from "../scripts/build-assets.mjs";
+// @ts-expect-error -- plain ESM build script shared with the Worker launcher
+import { productionEtag } from "../scripts/build-assets.mjs";
 
 // In production, Workers Static Assets ignores Range and sends the Worker no Content-Length.
 // The Worker runs first and cuts byte ranges itself, using sizes from a build-time manifest
@@ -80,7 +80,6 @@ function fakeAssets(extra: Record<string, Asset> = {}, { byteStream = false } = 
 
 let defaultWorker: { fetch(request: Request, env?: object): Response | Promise<Response> };
 beforeAll(async () => {
-  buildAssets(); // build/asset-manifest.json with production ETags, as a deploy writes it
   defaultWorker = (await import("../src/worker.js")).default;
 });
 
